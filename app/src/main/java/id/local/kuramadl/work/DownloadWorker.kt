@@ -7,6 +7,7 @@ import androidx.work.WorkerParameters
 import id.local.kuramadl.download.DownloadCenter
 import id.local.kuramadl.engine.EngineBridge
 import id.local.kuramadl.notify.Notifications
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -16,9 +17,10 @@ import org.json.JSONObject
  * tetap hidup saat layar mati atau aplikasi ditinggalkan.
  *
  * Mode retry memakai worker yang sama untuk mencoba ulang antrean gagal.
- * Pembatalan unduhan diteruskan ke engine lewat `onStopped()`, karena
- * pemanggilan Python yang sedang berjalan tidak bisa di-interrupt dari
- * Kotlin; engine memeriksa stop event di setiap chunk.
+ * `CoroutineWorker.onStopped()` bersifat final, jadi pembatalan ditangani
+ * di blok `catch`: pemanggilan Python yang sedang berjalan tidak bisa
+ * di-interrupt dari Kotlin, sehingga engine diminta berhenti lewat stop
+ * event yang diperiksa di setiap chunk.
  */
 class DownloadWorker(
     context: Context,
@@ -149,8 +151,16 @@ class DownloadWorker(
                 Result.success()
             }
         } catch (error: Throwable) {
-            if (isStopped) {
-                if (mode == MODE_DOWNLOAD) center.onStoppedBySystem(session)
+            if (isStopped || error is CancellationException) {
+                if (mode == MODE_DOWNLOAD) {
+                    // Worker lama bisa berhenti setelah Jeda -> Lanjutkan
+                    // membuat sesi baru. Jangan kirim stop untuk sesi yang
+                    // sudah diganti, kalau tidak unduhan baru ikut berhenti.
+                    if (center.isCurrentSession(session)) {
+                        runCatching { bridge.stop() }
+                    }
+                    center.onStoppedBySystem(session)
+                }
                 return Result.failure()
             }
             Notifications.post(
@@ -171,20 +181,6 @@ class DownloadWorker(
         } finally {
             bridge.removeListener(handler)
         }
-    }
-
-    override fun onStopped() {
-        if (mode == MODE_DOWNLOAD) {
-            val center = DownloadCenter.get(applicationContext)
-            // Worker lama bisa berhenti setelah Jeda -> Lanjutkan membuat
-            // sesi baru. Jangan kirim stop untuk sesi yang sudah diganti,
-            // kalau tidak unduhan baru ikut berhenti.
-            if (center.isCurrentSession(session)) {
-                EngineBridge.get(applicationContext).stop()
-            }
-            center.onStoppedBySystem(session)
-        }
-        super.onStopped()
     }
 
     companion object {

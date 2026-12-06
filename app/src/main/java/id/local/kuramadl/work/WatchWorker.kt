@@ -3,8 +3,10 @@ package id.local.kuramadl.work
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import id.local.kuramadl.download.DownloadCenter
 import id.local.kuramadl.engine.EngineBridge
 import id.local.kuramadl.notify.Notifications
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -55,14 +57,20 @@ class WatchWorker(
                 Result.success()
             }
         } catch (error: Throwable) {
+            // `CoroutineWorker.onStopped()` bersifat final. Saat worker
+            // dihentikan, minta engine berhenti hanya jika tidak ada
+            // unduhan manual yang sedang berjalan.
+            if (isStopped || error is CancellationException) {
+                val state = DownloadCenter.get(applicationContext).state.value.state
+                if (state != DownloadCenter.State.QUEUED &&
+                    state != DownloadCenter.State.RUNNING
+                ) {
+                    runCatching { bridge.stop() }
+                }
+            }
             Result.retry()
         } finally {
             bridge.removeListener(handler)
         }
-    }
-
-    override fun onStopped() {
-        EngineBridge.get(applicationContext).stop()
-        super.onStopped()
     }
 }

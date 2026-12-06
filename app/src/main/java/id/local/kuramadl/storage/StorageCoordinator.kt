@@ -43,7 +43,7 @@ class StorageCoordinator private constructor(context: Context) {
         if (!source.isFile) return
 
         runCatching {
-            val target = StorageTarget.Saf(appContext.contentResolver, uri)
+            val target = StorageTarget.Saf(appContext, uri)
             val segments = relativeSegments(source)
             val name = FileMover.uniqueName(source.name) { candidate ->
                 target.exists(segments, candidate)

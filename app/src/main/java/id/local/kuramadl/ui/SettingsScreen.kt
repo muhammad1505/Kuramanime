@@ -880,6 +880,7 @@ private fun NumberField(
 }
 
 private data class SettingsForm(
+    val version: String = "",
     val qualities: List<String> = emptyList(),
     val sources: List<String> = emptyList(),
     val quality: String = "",
@@ -907,6 +908,7 @@ private data class SettingsForm(
 )
 
 private fun settingsForm(data: SettingsData) = SettingsForm(
+    version = data.version,
     qualities = data.qualities,
     sources = data.sources,
     quality = data.quality,

@@ -1,6 +1,7 @@
 package id.local.kuramadl.storage
 
 import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
@@ -36,9 +37,11 @@ sealed class StorageTarget {
     }
 
     class Saf(
-        private val resolver: ContentResolver,
+        context: Context,
         private val treeUri: Uri,
     ) : StorageTarget() {
+
+        private val resolver: ContentResolver = context.contentResolver
 
         override val describe: String
             get() = treeUri.toString()
