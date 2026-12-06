@@ -185,6 +185,9 @@ preferensi kualitas `MKV`/`MP4`, ekstraksi cover, perintah bot Telegram, serta C
   mencoba ulang, memeriksa langganan, dan mengubah pengaturan bawaan.
   Notifikasi perangkat tetap memakai notifikasi Android.
 - Pengaturan baru: verifikasi media, kendali bot Telegram, dan pesan uji.
+- Penyimpanan default `Download/KuramaDL/<judul anime>` lewat MediaStore pada
+  Android 10+. Android 8–9 meminta izin penyimpanan secara manual saat pengguna
+  menekan Default; folder pilihan lewat SAF tetap tersedia.
 - APK lebih kecil karena hanya memaketkan `arm64-v8a`; emulator `x86_64`
   tidak lagi disertakan.
 - Tag rilis otomatis menerbitkan GitHub Release berisi APK signed dan
