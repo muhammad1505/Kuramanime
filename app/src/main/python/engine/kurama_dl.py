@@ -355,6 +355,7 @@ SITE_VERSION_RANGE = range(1, 41)
 # jadi alamat situs ditemukan ulang lewat redirect lalu disimpan di config.
 SITE_BASE_TTL = 6 * 3600
 _SITE_BASE_CACHE = {"url": "", "time": 0.0}
+_SITE_BASE_LOCK = threading.Lock()
 
 IS_TERMUX = "com.termux" in os.environ.get("PREFIX", "") or os.path.isdir(
     "/data/data/com.termux/files/usr"
@@ -480,6 +481,7 @@ DEFAULT_SETTINGS = {
     "notify_desktop": True,
     "notify_telegram_token": "",
     "notify_telegram_chat": "",
+    "telegram_control": False,
     "notify_webhook": "",
     "default_sub_mode": "auto",
     "default_sub_max_episodes": 0,
@@ -558,6 +560,7 @@ def load_settings():
         "notify_downloads",
         "notify_termux",
         "notify_desktop",
+        "telegram_control",
     ):
         if isinstance(data.get(key), bool):
             settings[key] = data[key]
@@ -2967,6 +2970,35 @@ def extract_anime_title(html):
     return ""
 
 
+def extract_anime_cover(html, page_url):
+    """Ambil URL poster anime; relatif diubah menjadi absolut."""
+    soup = BeautifulSoup(html, "html.parser")
+
+    selectors = (
+        ".anime__details__pic",
+        ".anime__details__pic__mobile",
+        ".anime__details__thumb img",
+        ".anime__details__poster img",
+    )
+    for selector in selectors:
+        for node in soup.select(selector):
+            raw = (
+                node.get("data-setbg")
+                or node.get("data-bg")
+                or node.get("data-src")
+                or node.get("src")
+            )
+            if isinstance(raw, str) and raw.strip():
+                return urljoin(page_url, raw.strip())
+
+    meta = soup.find("meta", property="og:image")
+    if meta and meta.get("content"):
+        raw = str(meta["content"]).strip()
+        if raw:
+            return urljoin(page_url, raw)
+    return ""
+
+
 def get_page_number(url):
     match = re.search(r"[?&]page=(\d+)", url or "")
     return int(match.group(1)) if match else 1
@@ -3065,7 +3097,10 @@ def fetch_anime_episodes(anime_url, max_pages=100):
 
     session = requests.Session()
     session.headers.update(BASE_HEADERS)
-    return collect_anime_episodes(anime_url, session, max_pages=max_pages)
+    try:
+        return collect_anime_episodes(anime_url, session, max_pages=max_pages)
+    finally:
+        session.close()
 
 
 def fetch_anime_title_for_url(url):
@@ -3101,36 +3136,38 @@ def fetch_anime_info(anime_url):
     anime_url = adapt_site_url(anime_url)
     emit("\n[+] Mengambil info anime...")
 
-    session = requests.Session()
-    session.headers.update(BASE_HEADERS)
+    with requests.Session() as session:
+        session.headers.update(BASE_HEADERS)
 
-    try:
-        html = fetch_episode_html(anime_url, session=session)
-    except requests.exceptions.Timeout:
-        emit("[!] Koneksi timeout saat mengambil halaman anime.")
-        return None
-    except requests.exceptions.ConnectionError:
-        emit("[!] Gagal terhubung ke server.")
-        return None
-    except requests.exceptions.HTTPError as err:
-        emit(f"[!] HTTP Error: {err}")
-        return None
-    except Exception as err:
-        emit(f"[!] Gagal memuat halaman anime: {err}")
-        return None
+        try:
+            html = fetch_episode_html(anime_url, session=session)
+        except requests.exceptions.Timeout:
+            emit("[!] Koneksi timeout saat mengambil halaman anime.")
+            return None
+        except requests.exceptions.ConnectionError:
+            emit("[!] Gagal terhubung ke server.")
+            return None
+        except requests.exceptions.HTTPError as err:
+            emit(f"[!] HTTP Error: {err}")
+            return None
+        except Exception as err:
+            emit(f"[!] Gagal memuat halaman anime: {err}")
+            return None
 
-    title = extract_anime_title(html) or anime_url
-    episodes = collect_anime_episodes(anime_url, session, first_html=html)
+        title = extract_anime_title(html) or anime_url
+        cover = extract_anime_cover(html, anime_url)
+        episodes = collect_anime_episodes(anime_url, session, first_html=html)
 
-    path = urlparse(anime_url).path
-    match = re.search(r"/anime/(\d+)", path, re.IGNORECASE)
+        path = urlparse(anime_url).path
+        match = re.search(r"/anime/(\d+)", path, re.IGNORECASE)
 
-    return {
-        "anime_id": match.group(1) if match else "",
-        "title": title,
-        "url": anime_url,
-        "episodes": episodes,
-    }
+        return {
+            "anime_id": match.group(1) if match else "",
+            "title": title,
+            "url": anime_url,
+            "cover": cover,
+            "episodes": episodes,
+        }
 
 
 def site_candidates():
@@ -3252,7 +3289,11 @@ def reset_site_cache():
 
 
 def resolve_site_base(force=False):
-    """Temukan domain aktif; simpan supaya pemakaian berikutnya cepat."""
+    """Temukan domain aktif; simpan supaya pemakaian berikutnya cepat.
+
+    Pemeriksaan langganan bisa berjalan paralel. Cache diperiksa dua kali
+    di dalam lock agar beberapa thread tidak memindai domain bersamaan.
+    """
     now = time.time()
     cached = _SITE_BASE_CACHE["url"]
     if (
@@ -3262,6 +3303,21 @@ def resolve_site_base(force=False):
     ):
         return cached
 
+    with _SITE_BASE_LOCK:
+        now = time.time()
+        cached = _SITE_BASE_CACHE["url"]
+        if (
+            not force
+            and cached
+            and now - _SITE_BASE_CACHE["time"] < SITE_BASE_TTL
+        ):
+            return cached
+        return _resolve_site_base_locked(force)
+
+
+def _resolve_site_base_locked(force=False):
+    now = time.time()
+    cached = _SITE_BASE_CACHE["url"]
     for base in site_candidates():
         found = probe_site_base(base)
         if not found:
@@ -5641,6 +5697,17 @@ def retry_failed_queue(auto=False, respect_backoff=False):
                 "source": chosen["label"] if chosen else "",
                 "folder": folder,
             }
+            note = mirror_choice_note(
+                chosen,
+                quality_pref=entry.get("quality"),
+                source_pref=entry.get("source"),
+            )
+            if note:
+                emit(f"[i] Preferensi diganti: {note}.")
+                log_event(
+                    "FAILED",
+                    f"Retry {entry_obj['title'] or url}: {note}",
+                )
             mark_downloaded(
                 url,
                 title=entry_obj["title"],
@@ -5808,6 +5875,8 @@ def create_full_backup(path=None, interactive=True, redact_secrets=False):
                     if isinstance(config, dict):
                         for key in SECRET_SETTINGS_KEYS:
                             config.pop(key, None)
+                        # Tanpa token, kendali bot tidak bisa dipakai.
+                        config["telegram_control"] = False
                         archive.writestr(
                             name,
                             json.dumps(config, indent=2, ensure_ascii=False),
@@ -6614,7 +6683,16 @@ def parse_quality(text):
 
 
 def choose_subscription_link(links, quality_pref, source_pref):
-    """Pilih link yang paling cocok dengan preferensi langganan."""
+    """Pilih link yang paling cocok dengan preferensi langganan.
+
+    Format (MKV/MP4) lebih diutamakan daripada resolusi. Kalau pengguna
+    memilih "MKV 480p" dan mirror itu tidak ada, engine memakai MKV
+    resolusi lain, bukan MP4 480p. Urutan cadangan:
+    1. format + resolusi yang sama,
+    2. format yang sama dengan resolusi terdekat,
+    3. resolusi yang sama dengan format lain,
+    4. resolusi tertinggi yang tersedia.
+    """
     candidates = [item for item in links if item["url"]]
     if not candidates:
         return None
@@ -6649,6 +6727,16 @@ def choose_subscription_link(links, quality_pref, source_pref):
     def format_of(item):
         return parse_quality(item["quality"])[0]
 
+    def closest_resolution(items):
+        """Resolusi terdekat; kalau seri, ambil yang lebih tinggi."""
+        return min(
+            items,
+            key=lambda item: (
+                abs(resolution_of(item) - (want_resolution or 0)),
+                -resolution_of(item),
+            ),
+        )
+
     preferred = [item for item in candidates if match_quality(item)]
     if preferred:
         # Kalau hanya format yang disebut (misal "MKV"), ambil resolusi
@@ -6662,32 +6750,30 @@ def choose_subscription_link(links, quality_pref, source_pref):
         return pick_group(preferred)
 
     if quality:
-        # 1) Resolusi sama (format lain) masih lebih baik daripada turun resolusi.
-        if want_resolution is not None:
-            same_resolution = [
-                item for item in candidates
-                if resolution_of(item) == want_resolution
-            ]
-            if same_resolution:
-                same_format = [
-                    item for item in same_resolution
-                    if not want_format or format_of(item) == want_format
-                ]
-                return pick_group(same_format or same_resolution)
-
-        # 2) Format sama, ambil resolusi tertinggi yang tersedia.
+        # 1) Format yang sama, resolusi terdekat. Ini yang membuat pilihan
+        #    "MKV 480p" tidak diam-diam berubah menjadi MP4 480p.
         if want_format:
             same_format = [
                 item for item in candidates
                 if format_of(item) == want_format
             ]
             if same_format:
-                best_resolution = max(resolution_of(item) for item in same_format)
-                best = [
-                    item for item in same_format
-                    if resolution_of(item) == best_resolution
-                ]
-                return pick_group(best)
+                best = closest_resolution(same_format)
+                return pick_group(
+                    [
+                        item for item in same_format
+                        if resolution_of(item) == resolution_of(best)
+                    ]
+                )
+
+        # 2) Resolusi sama dengan format lain.
+        if want_resolution is not None:
+            same_resolution = [
+                item for item in candidates
+                if resolution_of(item) == want_resolution
+            ]
+            if same_resolution:
+                return pick_group(same_resolution)
 
         # 3) Terakhir: resolusi tertinggi keseluruhan.
         best_resolution = max(resolution_of(item) for item in candidates)
@@ -6698,6 +6784,31 @@ def choose_subscription_link(links, quality_pref, source_pref):
         return pick_group(best)
 
     return pick_group(candidates)
+
+
+def mirror_choice_note(chosen, quality_pref=None, source_pref=None):
+    """Jelaskan kalau mirror terpilih berbeda dari preferensi pengguna."""
+    if not chosen:
+        return ""
+
+    quality = (quality_pref or "").strip()
+    source = (source_pref or "").strip()
+    actual_quality = str(chosen.get("quality") or "").strip()
+    actual_source = str(chosen.get("label") or "").strip()
+
+    notes = []
+    want_format, want_resolution = parse_quality(quality)
+    got_format, got_resolution = parse_quality(actual_quality)
+    if quality and (
+        (want_format and got_format != want_format)
+        or (want_resolution is not None and got_resolution != want_resolution)
+    ):
+        notes.append(f"kualitas diminta {quality}, dipakai {actual_quality}")
+    if source and actual_source and not actual_source.lower().startswith(
+        source.lower()
+    ):
+        notes.append(f"sumber diminta {source}, dipakai {actual_source}")
+    return "; ".join(notes)
 
 
 def rank_mirror_links(links, quality_pref=None, source_pref=None):
@@ -6720,11 +6831,21 @@ def rank_mirror_links(links, quality_pref=None, source_pref=None):
                 want_resolution is None or item_resolution == want_resolution
             )
             quality_match = 1 if format_ok and resolution_ok else 0
+        format_match = (
+            1 if not want_format or item_format == want_format else 0
+        )
+        resolution_distance = (
+            abs((item_resolution or 0) - want_resolution)
+            if want_resolution is not None
+            else 0
+        )
         source_match = (
             1 if source and item["label"].lower().startswith(source) else 0
         )
         return (
             -quality_match,
+            -format_match,
+            resolution_distance,
             -source_match,
             -(item_resolution or 0),
             item["label"].lower(),
@@ -6781,7 +6902,20 @@ def download_with_fallback(
             return True, item
         if _DOWNLOAD_CANCELLED:
             emit("[i] Dibatalkan pengguna; mirror lain tidak dicoba.")
+            log_event(
+                "MIRROR",
+                f"Dibatalkan pada [{item['label']}] {item['quality']}",
+            )
             return False, item
+        reason = download_failure_reason("Download mirror gagal")
+        emit(
+            f"[!] Mirror [{item['label']}] {item['quality']} gagal: "
+            f"{reason}"
+        )
+        log_event(
+            "MIRROR",
+            f"Gagal [{item['label']}] {item['quality']}: {reason}",
+        )
         if index < total:
             emit("[!] Mirror ini gagal. Mencari mirror alternatif...")
 
@@ -6803,6 +6937,7 @@ def check_subscriptions(auto=False):
     updates = []
     notified = []
 
+    active = []
     for key, sub in sorted_subscription_items(subscriptions):
         title = sub.get("title", key)
         emit(f"\n--- {title} ---")
@@ -6821,8 +6956,36 @@ def check_subscriptions(auto=False):
             emit(f"[i] Domain lama diganti ke {urlparse(active_url).netloc}")
             sub["url"] = active_url
             anime_url = active_url
+        active.append((key, sub, title, mode, anime_url))
 
-        episodes = fetch_anime_episodes(anime_url)
+    # Ambil daftar episode secara paralel (maksimal 4) supaya puluhan
+    # langganan tidak menunggu satu per satu. Unduhan tetap berurutan agar
+    # batas koneksi dan riwayat tidak berebut.
+    prefetched = {}
+    if len(active) > 1:
+        workers = min(4, len(active))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(fetch_anime_episodes, item[4]): item[0]
+                for item in active
+            }
+            for future in as_completed(futures):
+                key = futures[future]
+                try:
+                    prefetched[key] = future.result()
+                except Exception as error:
+                    log_event(
+                        "SUBSCRIPTION",
+                        f"Gagal mengambil episode {key}: "
+                        f"{type(error).__name__}: {error}",
+                    )
+                    prefetched[key] = []
+    else:
+        for key, _sub, _title, _mode, anime_url in active:
+            prefetched[key] = fetch_anime_episodes(anime_url)
+
+    for key, sub, title, mode, anime_url in active:
+        episodes = prefetched.get(key) or []
         if not episodes:
             emit("[!] Gagal mengambil daftar episode; dilewati.")
             continue
@@ -6982,8 +7145,13 @@ def check_subscriptions(auto=False):
             )
 
             if not sukses:
+                reason = download_failure_reason()
                 emit(
                     "[!] Semua mirror gagal. Episode masuk antrean gagal."
+                )
+                log_event(
+                    "SUBSCRIPTION",
+                    f"Gagal {title} episode {number}: {reason}",
                 )
                 queue_failed(
                     episode_url,
@@ -6992,7 +7160,7 @@ def check_subscriptions(auto=False):
                     folder=folder,
                     quality=sub.get("quality"),
                     source=sub.get("source"),
-                    reason=download_failure_reason(),
+                    reason=reason,
                     custom_name=target_name,
                     subscription_key=key,
                 )
@@ -7001,6 +7169,14 @@ def check_subscriptions(auto=False):
                     break
                 continue
 
+            note = mirror_choice_note(
+                chosen,
+                quality_pref=sub.get("quality"),
+                source_pref=sub.get("source"),
+            )
+            if note:
+                emit(f"[i] Preferensi diganti: {note}.")
+                log_event("SUBSCRIPTION", f"{title} episode {number}: {note}")
             total_done += 1
             remove_failed(episode_url)
             mark_downloaded(
@@ -7230,6 +7406,17 @@ def download_episodes(
 
         if sukses:
             done += 1
+            note = mirror_choice_note(
+                chosen,
+                quality_pref=quality_pref,
+                source_pref=source_pref,
+            )
+            if note:
+                print(f"[i] Preferensi diganti: {note}.")
+                log_event(
+                    "DOWNLOAD",
+                    f"{anime_title or 'Anime'} episode {number}: {note}",
+                )
             remove_failed(episode_url)
             mark_downloaded(
                 episode_url,
@@ -7240,6 +7427,12 @@ def download_episodes(
             )
         else:
             failed += 1
+            reason = download_failure_reason()
+            print(f"[!] Episode {number} gagal: {reason}")
+            log_event(
+                "DOWNLOAD",
+                f"{anime_title or 'Anime'} episode {number} gagal: {reason}",
+            )
             queue_failed(
                 episode_url,
                 title=anime_title,
@@ -7247,7 +7440,7 @@ def download_episodes(
                 folder=folder,
                 quality=quality_pref or DEFAULT_SUB_QUALITY,
                 source=source_pref or DEFAULT_SUB_SOURCE,
-                reason=download_failure_reason(),
+                reason=reason,
                 custom_name=target_name,
             )
             if _DOWNLOAD_CANCELLED:

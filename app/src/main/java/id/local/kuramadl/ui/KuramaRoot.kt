@@ -41,8 +41,7 @@ private val tabs = listOf(
     TabSpec("Cari", "Pencarian", R.drawable.ic_search_24),
     TabSpec("Unduhan", "Unduhan", R.drawable.ic_download_24),
     TabSpec("Langganan", "Langganan", R.drawable.ic_star_24),
-    TabSpec("Gagal", "Antrean gagal", R.drawable.ic_warning_24),
-    TabSpec("Riwayat", "Riwayat & log", R.drawable.ic_history_24),
+    TabSpec("Log", "Log aktivitas", R.drawable.ic_history_24),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -164,9 +163,9 @@ fun KuramaRoot(
             )
 
             1 -> DownloadsScreen(
+                bridge = bridge,
                 storage = storage,
                 onGoSearch = { tab = 0 },
-                onOpenFailed = { tab = 3 },
                 modifier = contentModifier,
             )
 
@@ -175,12 +174,7 @@ fun KuramaRoot(
                 modifier = contentModifier,
             )
 
-            3 -> FailedScreen(
-                bridge = bridge,
-                modifier = contentModifier,
-            )
-
-            else -> HistoryLogScreen(
+            else -> LogScreen(
                 bridge = bridge,
                 modifier = contentModifier,
             )

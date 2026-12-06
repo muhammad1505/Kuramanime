@@ -12,23 +12,36 @@ Hanya untuk sideload dan pemakaian pribadi, bukan untuk Google Play.
   ikon launcher adaptif, dan tampilan yang ringkas.
 - Mesin: Python 3.11 lewat Chaquopy. Logika unduh/resolver tetap di Python.
 - `minSdk 26`, `compileSdk`/`targetSdk 35`, `applicationId id.local.kuramadl`.
-- ABI: `arm64-v8a` dan `x86_64` (emulator).
+- ABI: `arm64-v8a` saja. Emulator x86_64 tidak lagi dipaketkan agar APK
+  lebih kecil; build emulator dapat menambahkan ABI itu sementara.
 
 ## Fitur
 
-- Pencarian anime, detail anime, daftar episode, dan pilihan mirror.
+- Pencarian anime, detail anime dengan cover, daftar episode, dan pilihan mirror.
 - Penemuan domain otomatis: redirector resmi dicoba lebih dulu, lalu halaman
   tautan resmi, dan pemindaian domain versi sebagai cadangan terakhir.
-- Unduhan paralel dengan resume `.part`/`.state`, pembatalan, batas kecepatan,
-  dan fallback ke single-stream.
+- Unduhan paralel dengan resume `.part`/`.state`, pembatalan cepat, batas
+  kecepatan, dan fallback ke single-stream.
 - Penanganan MEGA (maksimal 6 koneksi, minta link baru saat 403, pesan kuota 509)
   dan dekripsi lewat library Python.
-- Riwayat unduhan, antrean gagal, serta langganan dengan pemeriksaan berkala.
+- Pusat unduhan satu layar: progres aktif, riwayat terbaru, dan antrean gagal
+  beserta alasan kegagalan; riwayat bisa dicari, dihapus, dan diekspor.
+- Preferensi kualitas dan sumber dihormati. Jika `MKV 480p` tidak tersedia,
+  engine memakai MKV resolusi terdekat dan mencatat alasan penggantinya.
+- Pemeriksaan daftar episode langganan berjalan paralel (maksimal 4) agar
+  puluhan langganan tidak menunggu satu per satu.
+- Bot Telegram sebagai kendali: cari anime, lihat detail/cover, mulai unduh,
+  cek status, lihat riwayat/antrean, coba ulang, batalkan, cek langganan, dan
+  ubah pengaturan bawaan. Hanya Chat ID pemilik yang dilayani; token tidak
+  pernah ditampilkan kembali.
 - WorkManager tiap 15 menit, foreground service `dataSync`, dan notifikasi Android.
 - Penyimpanan privat aplikasi atau folder pilihan pengguna lewat SAF.
+- Log aktivitas lengkap: keluaran engine, alasan mirror gagal, error worker
+  Android, dan traceback; bisa difilter dan diekspor.
 - Pengaturan lengkap, token Telegram/webhook yang tidak ditampilkan kembali,
   backup/restore ZIP, serta backup Android yang tidak menyertakan token secara bawaan.
 - `allowBackup=false`; token hanya berada di penyimpanan privat aplikasi.
+- Tag `v*` otomatis membuat GitHub Release berisi APK signed dan `SHA256SUMS`.
 
 ## Struktur singkat
 
@@ -95,7 +108,7 @@ Tanda tangani APK dengan `apksigner` dari Build-Tools 35.0.0:
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
   --ks "$HOME/kurama-release.jks" \
   --ks-key-alias kurama \
-  --out "kurama-dl-1.0.1.apk" \
+  --out "kurama-dl-1.0.2.apk" \
   app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
@@ -103,7 +116,7 @@ Verifikasi tanda tangan:
 
 ```bash
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs \
-  kurama-dl-1.0.1.apk
+  kurama-dl-1.0.2.apk
 ```
 
 Simpan keystore dan kata sandinya baik-baik. Update aplikasi harus memakai
@@ -121,12 +134,12 @@ dan keystore tidak pernah masuk repo.
 Lewat ADB:
 
 ```bash
-adb install -r kurama-dl-1.0.1.apk
+adb install -r kurama-dl-1.0.2.apk
 ```
 
 Atau salin APK ke perangkat, buka file APK, dan izinkan pemasangan dari sumber
 tidak dikenal untuk aplikasi pengelola file. Perangkat harus Android 8.0+
-(API 26) dengan ABI `arm64-v8a`; emulator memakai `x86_64`.
+(API 26) dengan ABI `arm64-v8a`.
 
 ## Uji engine
 
@@ -140,7 +153,8 @@ Suite memakai server HTTP lokal dan MEGA tiruan (AES-CTR), tanpa jaringan nyata.
 Skenario yang dicakup: unduh paralel penuh, resume setelah putus, pembatalan,
 server yang mengabaikan `Range`, respons 503, MEGA 403 yang meminta link baru,
 respons 509, callback progres, kontrak JSON API, pengaturan/token, backup/restore,
-serta CLI `--version` dan `--help`.
+preferensi kualitas `MKV`/`MP4`, ekstraksi cover, perintah bot Telegram, serta CLI
+`--version` dan `--help`.
 
 ## Catatan rilis 1.0.1
 
@@ -150,32 +164,61 @@ serta CLI `--version` dan `--help`.
   label status, serta navigasi bawah yang konsisten.
 - Versi `versionCode` dinaikkan agar update bisa dipasang di atas versi 1.0.
 
+## Catatan rilis 1.0.2
+
+- Layar Unduhan kini memuat progres aktif, riwayat terbaru, dan antrean gagal
+  dalam satu tempat; tab Gagal/Riwayat terpisah dihapus.
+- Riwayat bisa dicari, dihapus satu per satu, dibersihkan, dan diekspor.
+- Preferensi langganan `MKV`/`MP4` tidak lagi diam-diam diganti format lain.
+  Jika kualitas persis tidak tersedia, engine memakai format yang sama dengan
+  resolusi terdekat dan mencatat alasan penggantian di log.
+- Detail anime menampilkan cover dari situs.
+- Log lebih lengkap: alasan mirror gagal, error worker Android, dan traceback
+  ikut tersimpan serta bisa difilter dan diekspor.
+- Bot Telegram bisa mencari, melihat detail, memulai unduhan, membatalkan,
+  mencoba ulang, memeriksa langganan, dan mengubah pengaturan bawaan.
+  Notifikasi perangkat tetap memakai notifikasi Android.
+- Pengaturan baru: verifikasi media, kendali bot Telegram, dan pesan uji.
+- APK lebih kecil karena hanya memaketkan `arm64-v8a`; emulator `x86_64`
+  tidak lagi disertakan.
+- Tag rilis otomatis menerbitkan GitHub Release berisi APK signed dan
+  `SHA256SUMS`.
+
 ## Status verifikasi
 
 | Bagian | Status |
 | --- | --- |
-| Engine Python (30 tes) | Sudah diuji, lulus di lokal dan CI |
+| Engine Python (42 tes) | Sudah diuji, lulus di lokal dan CI |
 | CLI Termux (`kurama-dl.py`) | Sudah diuji `--version`/`--help` |
 | API pengaturan, token, backup/restore | Sudah diuji, termasuk simulasi restart proses |
+| Preferensi kualitas langganan | Ada regression test `MKV 480p` vs `MP4 480p`; lulus |
+| Perintah bot Telegram (parsing) | Diuji tanpa jaringan Telegram; lulus |
 | Penemuan domain situs | Sudah dicoba lokal dengan jaringan nyata; fallback diuji tanpa jaringan nyata |
 | Kompilasi Kotlin/Compose | Sudah diuji lewat CI GitHub Actions, lulus |
 | Build APK debug/release unsigned | Sudah diuji lewat CI, lulus |
 | Tanda tangan APK | Sudah diuji di CI; sertifikat SHA-256 `1B:12:08:8F:CE:02:1E:BC:0C:ED:B7:20:F9:1B:D1:86:ED:AA:BF:08:C1:A1:A1:DE:DA:AF:1A:73:B4:F4:BC:C2`; pemasangan belum diuji |
+| Publikasi GitHub Release | Job tag `v*` ditambahkan; belum dijalankan sampai rilis 1.0.2 |
+| Bot Telegram nyata (getUpdates/kirim pesan) | **Belum diuji**; butuh token dan chat nyata |
 | Runtime Chaquopy dan wheel `cryptography` | **Belum diuji di perangkat** |
 | UI, SAF, WorkManager, notifikasi | **Belum diuji di perangkat** |
 | Resolver mirror dan MEGA nyata | **Belum diuji**; hanya tiruan lokal |
 
-Ukuran artefak dari build CI (dapat berbeda beberapa KB antar-build):
+Ukuran artefak 1.0.1 sebagai pembanding (masih memuat `x86_64`):
 
 - `app-debug.apk`: sekitar 48,7 MiB.
 - `app-release-unsigned.apk`: sekitar 45,6 MiB.
 - `app-release-signed.apk`: sekitar 45,6 MiB.
+
+Build 1.0.2 hanya memaketkan `arm64-v8a`; ukuran pastinya diukur ulang dari
+artefak CI dan dicatat bersama hash rilis.
 
 Jangan menganggap APK siap dibagikan sebelum dipasang dan diuji di perangkat.
 
 ## Batasan saat ini
 
 - R8/minify dimatikan karena aturan keep Chaquopy belum diverifikasi.
-- Belum ada `armeabi-v7a`; hanya `arm64-v8a` dan `x86_64`.
+- Hanya `arm64-v8a`; `armeabi-v7a` dan `x86_64` tidak dipaketkan.
+- Polling bot memakai WorkManager, sehingga Android dapat menundanya saat
+  hemat baterai atau pembatasan latar belakang.
 - Belum ada uji instrumented untuk SAF, WorkManager, atau notifikasi.
 - Build APK divalidasi di CI, belum dijalankan atau dipasang di perangkat.

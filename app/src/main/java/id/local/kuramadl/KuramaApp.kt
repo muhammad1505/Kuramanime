@@ -17,5 +17,7 @@ class KuramaApp : Application() {
         bridge.addListener(storage::onEvent)
         // Pengganti `--watch`: jalan tiap 15 menit, juga tanpa membuka app.
         Jobs.scheduleWatch(this)
+        // Worker akan berhenti sendiri bila kendali bot dimatikan.
+        Jobs.scheduleTelegram(this)
     }
 }

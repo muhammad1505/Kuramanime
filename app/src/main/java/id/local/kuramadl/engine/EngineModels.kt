@@ -23,6 +23,7 @@ data class AnimeInfo(
     val animeId: String,
     val title: String,
     val url: String,
+    val cover: String,
     val episodes: List<EpisodeEntry>,
 )
 
@@ -109,6 +110,7 @@ data class SettingsData(
     val notifyDownloads: Boolean,
     val telegramTokenSet: Boolean,
     val telegramChat: String,
+    val telegramControl: Boolean,
     val webhookSet: Boolean,
     val defaultSubMode: String,
     val defaultSubMaxEpisodes: Int,
@@ -150,6 +152,7 @@ object EngineModels {
             animeId = data.optString("anime_id"),
             title = data.optString("title"),
             url = data.optString("url"),
+            cover = data.optString("cover"),
             episodes = (0 until episodes.length()).map { index ->
                 val item = episodes.getJSONObject(index)
                 EpisodeEntry(
@@ -185,6 +188,10 @@ object EngineModels {
 
     fun parseRemoved(json: String): Result<Boolean> = parse(json) { data ->
         data.optBoolean("removed")
+    }
+
+    fun parseCleared(json: String): Result<Int> = parse(json) { data ->
+        data.optInt("cleared")
     }
 
     fun parseHistory(json: String): Result<List<HistoryEntry>> = parseItems(json) { item ->
@@ -286,6 +293,7 @@ object EngineModels {
         notifyDownloads = item.optBoolean("notify_downloads", true),
         telegramTokenSet = item.optBoolean("telegram_token_set"),
         telegramChat = item.optString("telegram_chat"),
+        telegramControl = item.optBoolean("telegram_control"),
         webhookSet = item.optBoolean("webhook_set"),
         defaultSubMode = item.optString("default_sub_mode").ifBlank { "auto" },
         defaultSubMaxEpisodes = item.optInt("default_sub_max_episodes"),

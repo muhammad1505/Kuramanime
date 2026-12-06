@@ -14,13 +14,14 @@ android {
         // Chaquopy 17.2.0 minimal API 24; SAF + MediaStore aman di 26.
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
 
         ndk {
-            // armeabi-v7a bisa ditambahkan selama memakai Python 3.11,
-            // tetapi ukuran APK bertambah beberapa MB per ABI.
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            // Hanya arm64-v8a: perangkat pemakaian pribadi dan mayoritas
+            // Android modern. x86_64 (emulator) dihapus untuk memangkas
+            // sekitar setengah ukuran APK.
+            abiFilters += listOf("arm64-v8a")
         }
     }
 

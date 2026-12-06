@@ -1,17 +1,30 @@
 package id.local.kuramadl.ui
 
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -166,22 +179,43 @@ fun AnimeDetailScreen(
                     val downloadedCount = anime.episodes.count { episodeDownloaded(it) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        StatusPill(
-                            "${anime.episodes.size} episode",
-                            tone = PillTone.ACCENT,
+                        AnimeCover(
+                            url = anime.cover,
+                            modifier = Modifier
+                                .width(96.dp)
+                                .height(136.dp),
                         )
-                        StatusPill(
-                            "$downloadedCount terunduh",
-                            tone = if (downloadedCount > 0) {
-                                PillTone.SUCCESS
-                            } else {
-                                PillTone.NEUTRAL
-                            },
-                        )
-                        Spacer(Modifier.weight(1f))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Text(
+                                anime.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                StatusPill(
+                                    "${anime.episodes.size} episode",
+                                    tone = PillTone.ACCENT,
+                                )
+                                StatusPill(
+                                    "$downloadedCount terunduh",
+                                    tone = if (downloadedCount > 0) {
+                                        PillTone.SUCCESS
+                                    } else {
+                                        PillTone.NEUTRAL
+                                    },
+                                )
+                            }
+                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
@@ -528,6 +562,76 @@ private fun SubscribeDialog(
             TextButton(onClick = onDismiss) { Text("Batal") }
         },
     )
+}
+
+@Composable
+private fun AnimeCover(url: String, modifier: Modifier = Modifier) {
+    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(url) { mutableStateOf(false) }
+
+    LaunchedEffect(url) {
+        if (url.isBlank()) {
+            failed = true
+            return@LaunchedEffect
+        }
+        bitmap = withContext(Dispatchers.IO) { loadCover(url) }
+        failed = bitmap == null
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        contentAlignment = Alignment.Center,
+    ) {
+        val image = bitmap
+        when {
+            image != null -> Image(
+                bitmap = image,
+                contentDescription = "Cover anime",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            failed -> Icon(
+                painter = painterResource(R.drawable.ic_play_24),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(26.dp),
+            )
+
+            else -> CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                strokeWidth = 2.dp,
+            )
+        }
+    }
+}
+
+private fun loadCover(url: String): ImageBitmap? {
+    var connection: java.net.HttpURLConnection? = null
+    return try {
+        val conn = (java.net.URL(url).openConnection()
+            as java.net.HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 20_000
+            instanceFollowRedirects = true
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 " +
+                    "Chrome/120.0 Mobile Safari/537.36",
+            )
+        }
+        connection = conn
+        if (conn.responseCode !in 200..299) return null
+        conn.inputStream.use { stream ->
+            BitmapFactory.decodeStream(stream)?.asImageBitmap()
+        }
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { connection?.disconnect() }
+    }
 }
 
 @Composable

@@ -53,6 +53,13 @@ def _log(message):
         _LOGS.append(text)
         if len(_LOGS) > _LOG_LIMIT:
             del _LOGS[: len(_LOGS) - _LOG_LIMIT]
+    # Di Android stdout tidak lagi otomatis masuk file log seperti CLI.
+    # Salin keluaran engine agar layar Log memuat konteks error lengkap,
+    # bukan hanya baris event.
+    try:
+        core.log_event("APP", text)
+    except Exception:
+        pass
     _send({"type": "log", "message": text})
 
 
@@ -148,6 +155,7 @@ def _settings_payload(settings):
             settings.get("notify_telegram_token")
         ),
         "telegram_chat": str(settings.get("notify_telegram_chat") or ""),
+        "telegram_control": bool(settings.get("telegram_control")),
         "webhook_set": bool(settings.get("notify_webhook")),
         "default_sub_mode": mode,
         "default_sub_max_episodes": max(
@@ -190,11 +198,19 @@ def _guard(work):
     try:
         return _to_json({"ok": True, "data": work()})
     except Exception as error:
+        detail = traceback.format_exc(limit=8)
+        try:
+            core.log_event(
+                "ERROR",
+                f"{type(error).__name__}: {error}\n{detail}",
+            )
+        except Exception:
+            pass
         return _to_json(
             {
                 "ok": False,
                 "error": f"{type(error).__name__}: {error}",
-                "trace": traceback.format_exc(limit=3),
+                "trace": detail,
             }
         )
 
@@ -299,6 +315,18 @@ def logs(since=0):
     with _LOGS_LOCK:
         items = list(_LOGS[int(since):])
     return _to_json({"ok": True, "data": items})
+
+
+def log_client(message):
+    """Catat error dari sisi Kotlin (worker/Chaquopy) ke log yang sama."""
+    text = str(message or "").strip()
+    if not text:
+        return _to_json({"ok": True, "data": ""})
+    try:
+        core.log_event("ANDROID", text)
+    except Exception as error:
+        return _to_json({"ok": False, "error": str(error)})
+    return _to_json({"ok": True, "data": text})
 
 
 def log_tail(limit=500):
@@ -414,7 +442,12 @@ def settings_save(request_json):
             if key in request:
                 current[key] = max(0, _as_int(request.get(key), current[key]))
 
-        for key in ("notify_enabled", "notify_downloads", "verify_media"):
+        for key in (
+            "notify_enabled",
+            "notify_downloads",
+            "verify_media",
+            "telegram_control",
+        ):
             if key in request and isinstance(request.get(key), bool):
                 current[key] = request[key]
 
@@ -772,6 +805,37 @@ def history_export():
     return _guard(work)
 
 
+def history_remove(key):
+    """Hapus satu entri riwayat berdasarkan key."""
+    def work():
+        entries = core.load_history()
+        target = str(key or "").strip()
+        removed = entries.pop(target, None) if target in entries else None
+        if removed is None:
+            return {"removed": False}
+        if not core.save_history(entries):
+            raise RuntimeError("Gagal menyimpan riwayat.")
+        core.log_event(
+            "HISTORY",
+            f"Hapus riwayat: {removed.get('title') or target}",
+        )
+        return {"removed": True}
+
+    return _guard(work)
+
+
+def history_clear():
+    """Bersihkan seluruh riwayat unduhan (file video tidak disentuh)."""
+    def work():
+        total = len(core.load_history())
+        if not core.save_history({}):
+            raise RuntimeError("Gagal menyimpan riwayat.")
+        core.log_event("HISTORY", f"Riwayat dibersihkan ({total} entri).")
+        return {"cleared": total}
+
+    return _guard(work)
+
+
 def failed_queue():
     """Antrean gagal untuk layar Antrean gagal."""
     def work():
@@ -795,6 +859,37 @@ def failed_queue():
             })
         items.sort(key=lambda item: item["time"])
         return {"items": items, "total": len(items)}
+
+    return _guard(work)
+
+
+def failed_remove(key):
+    """Hapus satu item antrean gagal tanpa mencoba mengunduhnya."""
+    def work():
+        target = str(key or "").strip()
+        items = core.load_failed_queue()
+        removed = items.pop(target, None) if target in items else None
+        if removed is None:
+            return {"removed": False}
+        if not core.save_failed_queue(items):
+            raise RuntimeError("Gagal menyimpan antrean gagal.")
+        core.log_event(
+            "FAILED",
+            f"Hapus dari antrean: {removed.get('title') or target}",
+        )
+        return {"removed": True}
+
+    return _guard(work)
+
+
+def failed_clear():
+    """Kosongkan antrean gagal (tidak menghapus file atau riwayat)."""
+    def work():
+        total = len(core.load_failed_queue())
+        if not core.save_failed_queue({}):
+            raise RuntimeError("Gagal menyimpan antrean gagal.")
+        core.log_event("FAILED", f"Antrean gagal dibersihkan ({total} item).")
+        return {"cleared": total}
 
     return _guard(work)
 
@@ -823,6 +918,51 @@ def retry_failed():
         return _guard(work)
     finally:
         _JOB_LOCK.release()
+
+
+def telegram_poll(timeout=20):
+    """Ambil update bot Telegram; kembalikan aksi untuk dijalankan Kotlin."""
+    def work():
+        from engine import telegram_bot
+
+        return telegram_bot.poll(
+            timeout=max(0, min(50, _as_int(timeout, 20)))
+        )
+
+    return _guard(work)
+
+
+def telegram_notify(message):
+    """Kirim pesan status ke pemilik bot tanpa membocorkan token."""
+    def work():
+        from engine import telegram_bot
+
+        return telegram_bot.send_to_owner(str(message or ""))
+
+    return _guard(work)
+
+
+def telegram_test():
+    """Kirim pesan uji untuk memvalidasi token dan chat ID."""
+    def work():
+        from engine import telegram_bot
+
+        settings = core.load_settings()
+        token = str(settings.get("notify_telegram_token") or "").strip()
+        chat = str(settings.get("notify_telegram_chat") or "").strip()
+        if not token:
+            raise ValueError("Token bot belum diisi.")
+        if not chat:
+            raise ValueError("Chat ID belum diisi.")
+        telegram_bot.send_message(
+            token,
+            chat,
+            "Kurama DL terhubung. Kirim /help untuk daftar perintah.",
+        )
+        core.log_event("TELEGRAM", "Pesan uji terkirim.")
+        return {"sent": True}
+
+    return _guard(work)
 
 
 def stop():

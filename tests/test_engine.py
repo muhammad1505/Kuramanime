@@ -438,6 +438,60 @@ class EngineTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("Kuota", self.mod.download_failure_reason())
 
+    def test_quality_preference_keeps_format(self):
+        """MKV 480p tidak boleh diam-diam menjadi MP4 480p."""
+        links = [
+            {"label": "Extra 1", "quality": "MP4 480p", "url": "mp4-480"},
+            {"label": "Extra 1", "quality": "MKV 720p", "url": "mkv-720"},
+            {"label": "Extra 2", "quality": "MKV 1080p", "url": "mkv-1080"},
+        ]
+        chosen = self.mod.choose_subscription_link(links, "MKV 480p", "Extra 1")
+        self.assertEqual(chosen["quality"], "MKV 720p")
+        self.assertEqual(chosen["url"], "mkv-720")
+
+    def test_quality_exact_and_source_preference(self):
+        links = [
+            {"label": "Extra 2", "quality": "MKV 480p", "url": "mkv-480-extra2"},
+            {"label": "Extra 1", "quality": "MKV 480p", "url": "mkv-480-extra1"},
+            {"label": "Extra 1", "quality": "MKV 720p", "url": "mkv-720"},
+        ]
+        chosen = self.mod.choose_subscription_link(links, "MKV 480p", "Extra 1")
+        self.assertEqual(chosen["url"], "mkv-480-extra1")
+
+    def test_quality_note_explains_substitution(self):
+        chosen = {"label": "Extra 2", "quality": "MKV 720p", "url": "x"}
+        note = self.mod.mirror_choice_note(
+            chosen, quality_pref="MKV 480p", source_pref="Extra 1"
+        )
+        self.assertIn("MKV 480p", note)
+        self.assertIn("MKV 720p", note)
+        self.assertIn("Extra 1", note)
+
+    def test_extract_anime_cover_prefers_poster(self):
+        html = """
+        <html><head>
+          <meta property="og:image" content="/og.jpg">
+        </head><body>
+          <div class="anime__details__pic__mobile set-bg"
+               data-setbg="https://cdn.test/poster.jpg"></div>
+        </body></html>
+        """
+        cover = self.mod.extract_anime_cover(
+            html, "https://v20.kuramanime.ing/anime/1/contoh"
+        )
+        self.assertEqual(cover, "https://cdn.test/poster.jpg")
+
+    def test_extract_anime_cover_relative_fallback(self):
+        html = """
+        <html><head>
+          <meta property="og:image" content="/images/og.jpg">
+        </head></html>
+        """
+        cover = self.mod.extract_anime_cover(
+            html, "https://v20.kuramanime.ing/anime/1/contoh"
+        )
+        self.assertEqual(cover, "https://v20.kuramanime.ing/images/og.jpg")
+
 
 class _FakeResults(list):
     page = 2
@@ -822,6 +876,100 @@ class ApiTest(unittest.TestCase):
         self.assertIn("Extra 1", options["sources"])
         self.assertIn("threads", options)
 
+    def test_history_and_failed_removal_via_api(self):
+        """Layar Unduhan bisa menghapus satu entri atau membersihkan semua."""
+        self.api.configure(self.dir, self.out)
+        self.mod.mark_downloaded(
+            "https://contoh.test/episode/1",
+            title="Satu",
+            quality="MKV 720p",
+        )
+        self.mod.mark_downloaded(
+            "https://contoh.test/episode/2",
+            title="Dua",
+            quality="MP4 480p",
+        )
+        self.mod.queue_failed(
+            "https://contoh.test/episode/3",
+            title="Tiga",
+            episode=3,
+            reason="uji",
+        )
+        self.mod.queue_failed(
+            "https://contoh.test/episode/4",
+            title="Empat",
+            episode=4,
+            reason="uji",
+        )
+
+        history = json.loads(self.api.history())["data"]
+        key = history["items"][0]["key"]
+        removed = json.loads(self.api.history_remove(key))
+        self.assertTrue(removed["data"]["removed"], removed)
+        self.assertEqual(
+            json.loads(self.api.history())["data"]["total"], 1
+        )
+
+        failed = json.loads(self.api.failed_queue())["data"]
+        failed_key = failed["items"][0]["key"]
+        removed = json.loads(self.api.failed_remove(failed_key))
+        self.assertTrue(removed["data"]["removed"], removed)
+        self.assertEqual(
+            json.loads(self.api.failed_queue())["data"]["total"], 1
+        )
+
+        cleared = json.loads(self.api.failed_clear())
+        self.assertEqual(cleared["data"]["cleared"], 1)
+        self.assertEqual(
+            json.loads(self.api.failed_queue())["data"]["total"], 0
+        )
+        cleared = json.loads(self.api.history_clear())
+        self.assertEqual(cleared["data"]["cleared"], 1)
+        self.assertEqual(json.loads(self.api.history())["data"]["total"], 0)
+
+    def test_log_client_writes_to_activity_log(self):
+        self.api.configure(self.dir, self.out)
+        payload = json.loads(
+            self.api.log_client("DownloadWorker java.lang.IllegalStateException: uji")
+        )
+        self.assertTrue(payload["ok"], payload)
+        tail = json.loads(self.api.log_tail(100))["data"]["lines"]
+        self.assertTrue(
+            any("IllegalStateException" in line for line in tail),
+            tail[-10:],
+        )
+
+    def test_telegram_poll_stops_when_disabled(self):
+        """Tanpa kendali bot, polling tidak menghubungi Telegram."""
+        self.api.configure(self.dir, self.out)
+        settings = self.mod.load_settings()
+        settings["telegram_control"] = False
+        settings["notify_telegram_token"] = ""
+        settings["notify_telegram_chat"] = ""
+        self.mod.save_settings(settings)
+        self.mod.SETTINGS.update(settings)
+
+        payload = json.loads(self.api.telegram_poll(1))
+        self.assertTrue(payload["ok"], payload)
+        self.assertFalse(payload["data"]["enabled"])
+        self.assertEqual(payload["data"]["actions"], [])
+
+        notify = json.loads(self.api.telegram_notify("uji"))
+        self.assertTrue(notify["ok"], notify)
+        self.assertFalse(notify["data"]["sent"])
+
+    def test_telegram_test_requires_token(self):
+        self.api.configure(self.dir, self.out)
+        settings = self.mod.load_settings()
+        settings["notify_telegram_token"] = ""
+        settings["notify_telegram_chat"] = ""
+        self.mod.save_settings(settings)
+        self.mod.SETTINGS.update(settings)
+
+        payload = json.loads(self.api.telegram_test())
+        self.assertFalse(payload["ok"], payload)
+        self.assertIn("Token", payload["error"])
+
     def test_log_tail_and_export(self):
         self.api.configure(self.dir, self.out)
         self.mod.log_event("UJI", "baris log untuk layar")
@@ -931,6 +1079,7 @@ class ApiTest(unittest.TestCase):
         self.assertTrue(manifest["redacted"])
         self.assertNotIn("notify_telegram_token", config)
         self.assertNotIn("notify_webhook", config)
+        self.assertFalse(config["telegram_control"])
         self.assertIn("config.json", manifest["files"])
 
         full = json.loads(
@@ -959,6 +1108,42 @@ class ApiTest(unittest.TestCase):
         )
         self.assertFalse(outside["ok"])
         self.assertIn("folder data", outside["error"])
+
+
+class TelegramBotTest(unittest.TestCase):
+    """Perintah bot dipisah dari jaringan agar bisa diuji tanpa Telegram."""
+
+    def setUp(self):
+        self.bot = importlib.import_module("engine.telegram_bot")
+
+    def test_episode_spec_supports_ranges_and_all(self):
+        self.assertEqual(
+            self.bot._episode_spec("1-3,5", [1, 2, 3, 4, 5, 6]),
+            [1, 2, 3, 5],
+        )
+        self.assertEqual(self.bot._episode_spec("semua", [1, 2]), [1, 2])
+        self.assertEqual(self.bot._episode_spec("9", [1, 2]), [])
+        self.assertEqual(self.bot._episode_spec("3-1", [1, 2, 3]), [1, 2, 3])
+
+    def test_command_strips_bot_username(self):
+        self.assertEqual(
+            self.bot._command("/cari@kurama_bot naruto"),
+            ("cari", "naruto"),
+        )
+        self.assertEqual(self.bot._command("bukan perintah"), ("", ""))
+
+    def test_info_includes_cover_and_download_hint(self):
+        text = self.bot._format_info(
+            {
+                "title": "Contoh",
+                "url": "https://contoh.test/anime/1",
+                "cover": "https://contoh.test/poster.jpg",
+                "episodes": [(1, "u1"), (2, "u2")],
+            }
+        )
+        self.assertIn("Contoh", text)
+        self.assertIn("https://contoh.test/poster.jpg", text)
+        self.assertIn("/unduh", text)
 
 
 class BridgeTest(unittest.TestCase):

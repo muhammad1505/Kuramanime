@@ -53,6 +53,7 @@ import id.local.kuramadl.engine.EngineBridge
 import id.local.kuramadl.engine.EngineModels
 import id.local.kuramadl.engine.SettingsData
 import id.local.kuramadl.storage.StorageCoordinator
+import id.local.kuramadl.work.Jobs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -122,6 +123,7 @@ private fun SettingsTab(
     storage: StorageCoordinator,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var form by remember { mutableStateOf<SettingsForm?>(null) }
     var tokenSet by remember { mutableStateOf(false) }
@@ -185,6 +187,19 @@ private fun SettingsTab(
             return
         }
 
+        if (f.telegramControl) {
+            if (f.telegramChat.isBlank()) {
+                error = "Isi Chat ID Telegram sebelum mengaktifkan kendali bot."
+                return
+            }
+            if (f.clearTelegramToken ||
+                (!tokenSet && f.telegramToken.isBlank())
+            ) {
+                error = "Kendali bot memerlukan token bot Telegram."
+                return
+            }
+        }
+
         saving = true
         error = null
         status = "Menyimpan pengaturan…"
@@ -203,6 +218,8 @@ private fun SettingsTab(
                 put("folder_template", f.folderTemplate)
                 put("notify_enabled", f.notifyEnabled)
                 put("notify_downloads", f.notifyDownloads)
+                put("verify_media", f.verifyMedia)
+                put("telegram_control", f.telegramControl)
                 put("telegram_chat", f.telegramChat)
                 put("default_sub_mode", f.defaultSubMode)
                 put(
@@ -233,6 +250,11 @@ private fun SettingsTab(
                     form = settingsForm(data)
                     tokenSet = data.telegramTokenSet
                     webhookSet = data.webhookSet
+                    if (data.telegramControl) {
+                        Jobs.scheduleTelegram(context)
+                    } else {
+                        Jobs.cancelTelegram(context)
+                    }
                     status = "Pengaturan disimpan."
                 },
                 onFailure = {
@@ -317,6 +339,15 @@ private fun SettingsTab(
                         value = f.partMaxAgeDays,
                         onValueChange = {
                             form = f.copy(partMaxAgeDays = it)
+                        },
+                    )
+                    SwitchRow(
+                        title = "Verifikasi file media",
+                        subtitle = "Periksa hasil unduhan sebelum ditandai selesai. " +
+                            "Sedikit lebih lambat, tetapi lebih aman.",
+                        checked = f.verifyMedia,
+                        onCheckedChange = {
+                            form = f.copy(verifyMedia = it)
                         },
                     )
                 }
@@ -419,6 +450,53 @@ private fun SettingsTab(
                             form = f.copy(notifyDownloads = it)
                         },
                     )
+                    SwitchRow(
+                        title = "Kendali bot Telegram",
+                        subtitle = "Cari anime, mulai unduh, cek status, atur " +
+                            "langganan, dan coba ulang antrean lewat chat. " +
+                            "Hanya Chat ID pemilik yang dilayani.",
+                        checked = f.telegramControl,
+                        onCheckedChange = {
+                            form = f.copy(telegramControl = it)
+                        },
+                    )
+                    Text(
+                        "Polling bot berjalan di latar belakang lewat " +
+                            "WorkManager. Android dapat menundanya saat hemat " +
+                            "baterai; perintah akan diproses saat jaringan dan " +
+                            "kuota eksekusi tersedia.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                status = "Mengirim pesan uji…"
+                                error = null
+                                val json = withContext(Dispatchers.IO) {
+                                    bridge.telegramTest()
+                                }
+                                val payload = runCatching {
+                                    JSONObject(json)
+                                }.getOrNull()
+                                if (payload != null &&
+                                    payload.optBoolean("ok")
+                                ) {
+                                    status = "Pesan uji terkirim ke chat Telegram."
+                                } else {
+                                    status = ""
+                                    error = payload?.optString("error")
+                                        .orEmpty()
+                                        .ifBlank {
+                                            "Pesan uji gagal dikirim."
+                                        }
+                                }
+                            }
+                        },
+                        enabled = !saving,
+                    ) {
+                        Text("Kirim pesan uji")
+                    }
                     OutlinedTextField(
                         value = f.telegramChat,
                         onValueChange = { form = f.copy(telegramChat = it) },
@@ -907,10 +985,12 @@ private data class SettingsForm(
     val minFreeMb: String = "200",
     val speedLimitKb: String = "0",
     val partMaxAgeDays: String = "0",
+    val verifyMedia: Boolean = false,
     val fileTemplate: String = "",
     val folderTemplate: String = "{anime}",
     val notifyEnabled: Boolean = false,
     val notifyDownloads: Boolean = true,
+    val telegramControl: Boolean = false,
     val telegramChat: String = "",
     val telegramToken: String = "",
     val webhook: String = "",
@@ -935,10 +1015,12 @@ private fun settingsForm(data: SettingsData) = SettingsForm(
     minFreeMb = data.minFreeMb.toString(),
     speedLimitKb = data.speedLimitKb.toString(),
     partMaxAgeDays = data.partMaxAgeDays.toString(),
+    verifyMedia = data.verifyMedia,
     fileTemplate = data.fileTemplate,
     folderTemplate = data.folderTemplate,
     notifyEnabled = data.notifyEnabled,
     notifyDownloads = data.notifyDownloads,
+    telegramControl = data.telegramControl,
     telegramChat = data.telegramChat,
     telegramToken = "",
     webhook = "",

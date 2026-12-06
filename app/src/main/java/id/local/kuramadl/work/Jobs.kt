@@ -20,6 +20,8 @@ object Jobs {
     const val DOWNLOAD = "download-episodes"
     const val RETRY = "retry-failed-queue"
     const val WATCH = "watch-subscriptions"
+    const val WATCH_NOW = "watch-subscriptions-now"
+    const val TELEGRAM = "telegram-poll"
 
     private val networkOnly = Constraints.Builder()
         .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -69,6 +71,54 @@ object Jobs {
             ExistingPeriodicWorkPolicy.KEEP,
             request,
         )
+    }
+
+    /** Pemeriksaan langganan sekali jalan, dipicu bot atau pengguna. */
+    fun enqueueWatchNow(context: Context) {
+        val request = OneTimeWorkRequestBuilder<WatchWorker>()
+            .setConstraints(networkOnly)
+            .addTag(WATCH_NOW)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            WATCH_NOW,
+            ExistingWorkPolicy.KEEP,
+            request,
+        )
+    }
+
+    /**
+     * Mulai polling bot. `KEEP` mencegah rantai ganda saat aplikasi dibuka
+     * berulang kali; worker meneruskan rantainya sendiri setelah selesai.
+     */
+    fun scheduleTelegram(context: Context) {
+        val request = OneTimeWorkRequestBuilder<TelegramWorker>()
+            .setConstraints(networkOnly)
+            .addTag(TELEGRAM)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            TELEGRAM,
+            ExistingWorkPolicy.KEEP,
+            request,
+        )
+    }
+
+    /** Lanjutkan polling dari dalam worker (append agar tidak memotong diri). */
+    fun continueTelegram(context: Context, delaySeconds: Long = 0L) {
+        val builder = OneTimeWorkRequestBuilder<TelegramWorker>()
+            .setConstraints(networkOnly)
+            .addTag(TELEGRAM)
+        if (delaySeconds > 0) {
+            builder.setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+        }
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            TELEGRAM,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            builder.build(),
+        )
+    }
+
+    fun cancelTelegram(context: Context) {
+        WorkManager.getInstance(context).cancelUniqueWork(TELEGRAM)
     }
 
     fun cancelDownload(context: Context) {

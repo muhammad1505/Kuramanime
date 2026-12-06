@@ -2,6 +2,7 @@ package id.local.kuramadl.download
 
 import android.content.Context
 import android.os.SystemClock
+import id.local.kuramadl.engine.EngineBridge
 import id.local.kuramadl.work.Jobs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,6 +57,18 @@ class DownloadCenter private constructor(context: Context) {
     private var sampleAt = 0L
     private var smoothSpeed = 0.0
 
+    /**
+     * Minta engine berhenti di antara chunk. WorkManager saja tidak cukup:
+     * pemanggilan Python yang sedang berjalan tidak bisa di-interrupt dari
+     * Kotlin, sedangkan stop event membuat unduhan berhenti cepat dan
+     * menyisakan `.part` untuk dilanjutkan.
+     */
+    private fun requestEngineStop() {
+        Thread {
+            runCatching { EngineBridge.get(appContext).stop() }
+        }.apply { isDaemon = true }.start()
+    }
+
     /** Null berarti pekerjaan diterima; selain itu pesan untuk layar. */
     @Synchronized
     fun start(context: Context, requestJson: String): String? {
@@ -105,6 +118,7 @@ class DownloadCenter private constructor(context: Context) {
             )
         )
         Jobs.cancelDownload(context)
+        requestEngineStop()
     }
 
     @Synchronized
@@ -134,6 +148,7 @@ class DownloadCenter private constructor(context: Context) {
     fun cancel(context: Context) {
         val current = _state.value
         Jobs.cancelDownload(context)
+        requestEngineStop()
         prefs.edit().remove(KEY_REQUEST).apply()
         resetSamples()
         update(

@@ -57,6 +57,12 @@ class WatchWorker(
                 Result.success()
             }
         } catch (error: Throwable) {
+            runCatching {
+                bridge.logClient(
+                    "WatchWorker ${error.javaClass.name}: " +
+                        (error.message ?: "tanpa pesan")
+                )
+            }
             // `CoroutineWorker.onStopped()` bersifat final. Saat worker
             // dihentikan, minta engine berhenti hanya jika tidak ada
             // unduhan manual yang sedang berjalan.

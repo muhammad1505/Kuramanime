@@ -91,13 +91,35 @@ class EngineBridge private constructor(context: Context) {
 
     fun historyExport(): String = call("history_export")
 
+    fun historyRemove(key: String): String = call("history_remove", key)
+
+    fun historyClear(): String = call("history_clear")
+
     fun failedQueue(): String = call("failed_queue")
+
+    fun failedRemove(key: String): String = call("failed_remove", key)
+
+    fun failedClear(): String = call("failed_clear")
 
     fun retryFailed(): String = call("retry_failed")
 
     fun logTail(limit: Int = 500): String = call("log_tail", limit)
 
     fun logExport(): String = call("log_export")
+
+    /** Catat error sisi Kotlin (mis. worker berhenti) ke log engine. */
+    fun logClient(message: String): String = call("log_client", message)
+
+    /** Long polling Telegram; hanya chat ID pemilik yang dilayani. */
+    fun telegramPoll(timeoutSeconds: Int = 20): String =
+        call("telegram_poll", timeoutSeconds)
+
+    /** Kirim status/kesalahan aksi bot ke pemilik. */
+    fun telegramNotify(message: String): String =
+        call("telegram_notify", message)
+
+    /** Validasi token + chat ID dengan pesan uji. */
+    fun telegramTest(): String = call("telegram_test")
 
     /** Tahap 6: pengaturan, token (tanpa plaintext), dan backup/restore. */
     fun settings(): String = call("settings")

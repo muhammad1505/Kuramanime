@@ -163,6 +163,16 @@ class DownloadWorker(
                 }
                 return Result.failure()
             }
+            val detail = buildString {
+                append(error.javaClass.name)
+                append(": ")
+                append(error.message ?: "tanpa pesan")
+                error.stackTrace.firstOrNull()?.let {
+                    append(" @ ")
+                    append(it)
+                }
+            }
+            runCatching { bridge.logClient(detail) }
             Notifications.post(
                 applicationContext,
                 if (mode == MODE_RETRY) "Coba ulang gagal" else "Unduhan gagal",
@@ -172,7 +182,7 @@ class DownloadWorker(
                 center.finish(
                     JSONObject()
                         .put("ok", false)
-                        .put("error", error.message ?: error.javaClass.simpleName)
+                        .put("error", detail)
                         .toString(),
                     session,
                 )
