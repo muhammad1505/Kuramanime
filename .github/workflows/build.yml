@@ -60,6 +60,33 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon --console=plain assembleDebug assembleRelease
 
+      - name: Tanda tangani APK release (opsional)
+        id: sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "Secret keystore tidak tersedia; APK release dibiarkan unsigned."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          KEYSTORE="$RUNNER_TEMP/kurama-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --key-pass "pass:$KEY_PASSWORD" \
+            --out app/build/outputs/apk/release/app-release-signed.apk \
+            app/build/outputs/apk/release/app-release-unsigned.apk
+          "$APKSIGNER" verify --print-certs \
+            app/build/outputs/apk/release/app-release-signed.apk
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
       - name: Unggah APK debug
         uses: actions/upload-artifact@v4
         with:
@@ -68,16 +95,25 @@ jobs:
           if-no-files-found: error
 
       - name: Unggah APK release unsigned
+        if: steps.sign.outputs.signed != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: kurama-dl-release-unsigned
           path: app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
 
+      - name: Unggah APK release signed
+        if: steps.sign.outputs.signed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kurama-dl-release-signed
+          path: app/build/outputs/apk/release/app-release-signed.apk
+          if-no-files-found: error
+
       - name: Catat ukuran dan isi APK
         run: |
           ls -l app/build/outputs/apk/debug/app-debug.apk
-          ls -l app/build/outputs/apk/release/app-release-unsigned.apk
+          ls -l app/build/outputs/apk/release/*.apk
           unzip -l app/build/outputs/apk/release/app-release-unsigned.apk \
             | grep -E "libpython|chaquopy|lib/arm64-v8a|lib/x86_64" | head -30 \
             || true

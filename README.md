@@ -1,5 +1,7 @@
 # Kurama DL
 
+[![Build](https://github.com/muhammad1505/Kuramanime/actions/workflows/build.yml/badge.svg)](https://github.com/muhammad1505/Kuramanime/actions/workflows/build.yml)
+
 Aplikasi Android untuk memakai mesin `kurama-dl.py` v3.0 tanpa terminal.
 Hanya untuk sideload dan pemakaian pribadi, bukan untuk Google Play.
 
@@ -102,6 +104,12 @@ Simpan keystore dan kata sandinya baik-baik. Update aplikasi harus memakai
 keystore yang sama; jika hilang, aplikasi harus di-uninstall (data aplikasi
 ikut hilang) sebelum versi baru bisa dipasang.
 
+CI juga bisa menandatangani APK release otomatis bila repository secrets
+berikut diisi: `KEYSTORE_BASE64` (isi file `.jks` yang di-encode base64),
+`KEYSTORE_PASSWORD`, `KEY_ALIAS`, dan `KEY_PASSWORD`. Tanpa secret tersebut,
+CI hanya menghasilkan `app-release-unsigned.apk`. Secret tidak ditulis ke log
+dan keystore tidak pernah masuk repo.
+
 ## Cara pasang
 
 Lewat ADB:
@@ -132,22 +140,27 @@ serta CLI `--version` dan `--help`.
 
 | Bagian | Status |
 | --- | --- |
-| Engine Python (28 tes) | Sudah diuji, lulus |
+| Engine Python (28 tes) | Sudah diuji, lulus di lokal dan CI |
 | CLI Termux (`kurama-dl.py`) | Sudah diuji `--version`/`--help` |
 | API pengaturan, token, backup/restore | Sudah diuji, termasuk simulasi restart proses |
-| Kompilasi Kotlin/Compose | **Belum diuji** (build tidak dijalankan di lingkungan ini) |
-| Build APK debug/release | **Belum diuji** |
-| Tanda tangan dan pemasangan APK | **Belum diuji** |
+| Kompilasi Kotlin/Compose | Sudah diuji lewat CI GitHub Actions, lulus |
+| Build APK debug/release unsigned | Sudah diuji lewat CI, lulus |
+| Tanda tangan dan pemasangan APK | **Belum diuji** (butuh keystore pribadi) |
 | Runtime Chaquopy dan wheel `cryptography` | **Belum diuji di perangkat** |
 | UI, SAF, WorkManager, notifikasi | **Belum diuji di perangkat** |
 | Resolver situs nyata dan MEGA nyata | **Belum diuji**; hanya tiruan lokal |
 
-Jangan menganggap APK siap dibagikan sebelum build, tanda tangan, dan uji
-perangkat benar-benar dijalankan.
+Ukuran artefak dari build CI terakhir:
+
+- `app-debug.apk`: 51.054.053 byte (sekitar 48,7 MiB).
+- `app-release-unsigned.apk`: 47.778.094 byte (sekitar 45,6 MiB).
+
+Jangan menganggap APK siap dibagikan sebelum tanda tangan dan uji perangkat
+benar-benar dijalankan.
 
 ## Batasan saat ini
 
 - R8/minify dimatikan karena aturan keep Chaquopy belum diverifikasi.
 - Belum ada `armeabi-v7a`; hanya `arm64-v8a` dan `x86_64`.
 - Belum ada uji instrumented untuk SAF, WorkManager, atau notifikasi.
-- Build APK tidak dilakukan di lingkungan pengembangan ini; lihat status di atas.
+- Build APK divalidasi di CI, belum dijalankan atau dipasang di perangkat.
