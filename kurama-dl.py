@@ -104,9 +104,9 @@ except ImportError:
 try:
     from tqdm import tqdm
 except ImportError:
-    print("Modul tqdm belum terinstall!")
-    print("Install dengan: pip install tqdm")
-    sys.exit(1)
+    # tqdm hanya untuk progress bar di terminal. Di Android progres dikirim
+    # lewat callback, jadi tanpa tqdm pun engine tetap jalan.
+    tqdm = None
 
 try:
     from bs4 import BeautifulSoup
@@ -114,6 +114,200 @@ except ImportError:
     print("Modul beautifulsoup4 belum terinstall!")
     print("Install dengan: pip install beautifulsoup4")
     sys.exit(1)
+
+
+# ============ JEMBATAN EMBED (Android) ============
+#
+# Saat dipakai dari aplikasi, engine tidak boleh menulis ke stdout atau
+# menunggu input(). Jembatan ini sengaja tipis: kalau tidak ada callback
+# yang dipasang, semua perilaku tetap sama seperti versi CLI.
+
+ANDROID = False
+_EMITTER = None
+_PROGRESS = None
+_NOTIFIER = None
+_STOP = threading.Event()
+_PROGRESS_MIN_INTERVAL = 0.4
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def emit(*args, **kwargs):
+    """Pengganti print() di jalur engine.
+
+    Tanpa listener: menulis ke stdout persis seperti print() supaya
+    keluaran CLI tidak berubah. Dengan listener: mengirim satu baris teks.
+    """
+    if _EMITTER is None:
+        print(*args, **kwargs)
+        return
+    text = " ".join(str(arg) for arg in args)
+    text = _ANSI_RE.sub("", text).rstrip()
+    if not text.strip():
+        return
+    try:
+        _EMITTER(text)
+    except Exception:
+        pass
+
+
+def request_stop():
+    """Minta unduhan berhenti (tombol Batal di aplikasi)."""
+    _STOP.set()
+
+
+def clear_stop():
+    """Hapus permintaan batal sebelum memulai pekerjaan baru."""
+    _STOP.clear()
+
+
+def stop_requested():
+    return _STOP.is_set()
+
+
+class _ProgressBar:
+    """Pengganti tqdm saat progres dikirim ke aplikasi."""
+
+    def __init__(self, total=None, initial=0, desc="", **kwargs):
+        self.total = total
+        self.done = int(initial or 0)
+        self.desc = desc or ""
+        self._last = 0.0
+
+    def update(self, amount=1):
+        if not amount:
+            return
+        self.done += amount
+        now = time.time()
+        if now - self._last < _PROGRESS_MIN_INTERVAL:
+            return
+        self._last = now
+        self._report()
+
+    def _report(self, final=False):
+        if _PROGRESS is None:
+            return
+        try:
+            _PROGRESS(
+                {
+                    "type": "progress",
+                    "label": self.desc,
+                    "done": self.done,
+                    "total": self.total,
+                    "percent": (
+                        round(self.done / self.total * 100, 1)
+                        if self.total
+                        else None
+                    ),
+                    "final": final,
+                }
+            )
+        except Exception:
+            pass
+
+    def close(self):
+        self._report(final=True)
+
+    def __enter__(self):
+        self._report()
+        return self
+
+    def __exit__(self, *exc_info):
+        self.close()
+        return False
+
+
+class _NullBar:
+    """Tanpa tqdm dan tanpa callback: progres tidak ditampilkan."""
+
+    def __init__(self, **kwargs):
+        pass
+
+    def update(self, amount=1):
+        pass
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+def _bar(**kwargs):
+    """tqdm di terminal, callback progres di aplikasi."""
+    if _PROGRESS is not None:
+        return _ProgressBar(**kwargs)
+    if tqdm is None:
+        return _NullBar(**kwargs)
+    return tqdm(**kwargs)
+
+
+def configure_runtime(
+    config_dir=None,
+    download_dir=None,
+    emit=None,
+    progress=None,
+    notifier=None,
+    android=False,
+):
+    """Siapkan mesin untuk dipakai tanpa terminal.
+
+    Semua argumen opsional; tanpa argumen tidak ada yang berubah. Path
+    diturunkan ulang di sini supaya jembatan tidak bergantung pada urutan
+    environment variable.
+    """
+    global ANDROID, _EMITTER, _PROGRESS, _NOTIFIER, NON_INTERACTIVE
+    global CONFIG_DIR, CONFIG_FILE, HISTORY_FILE, FAILED_FILE, LOCK_FILE
+    global LOG_DIR, LOG_FILE, BACKUP_DIR, SUBSCRIPTION_FILE, DOWNLOAD_DIR
+    global FULL_BACKUP_FILES
+
+    if android:
+        ANDROID = True
+        NON_INTERACTIVE = True
+    if emit is not None:
+        _EMITTER = emit
+    if progress is not None:
+        _PROGRESS = progress
+    if notifier is not None:
+        _NOTIFIER = notifier
+
+    if config_dir:
+        CONFIG_DIR = os.path.abspath(config_dir)
+        SUBSCRIPTION_FILE = os.path.join(CONFIG_DIR, "subscriptions.json")
+        CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
+        HISTORY_FILE = os.path.join(CONFIG_DIR, "history.json")
+        FAILED_FILE = os.path.join(CONFIG_DIR, "failed.json")
+        LOCK_FILE = os.path.join(CONFIG_DIR, "kurama-dl.lock")
+        LOG_DIR = os.path.join(CONFIG_DIR, "logs")
+        LOG_FILE = os.path.join(LOG_DIR, "kurama-dl.log")
+        BACKUP_DIR = os.path.join(CONFIG_DIR, "backups")
+        # FULL_BACKUP_FILES dihitung saat import; ikut dipindahkan supaya
+        # backup/restore memakai folder data aplikasi.
+        FULL_BACKUP_FILES = (
+            ("config.json", CONFIG_FILE),
+            ("subscriptions.json", SUBSCRIPTION_FILE),
+            ("history.json", HISTORY_FILE),
+            ("failed.json", FAILED_FILE),
+        )
+        state = globals().get("_LOG_STATE")
+        if isinstance(state, dict):
+            state["ready"] = False
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+        except OSError:
+            pass
+
+    if download_dir:
+        DOWNLOAD_DIR = os.path.abspath(os.path.expanduser(str(download_dir)))
+        SETTINGS["download_dir"] = DOWNLOAD_DIR
+
+    return {
+        "config_dir": CONFIG_DIR,
+        "download_dir": DOWNLOAD_DIR,
+        "android": ANDROID,
+    }
 
 
 # ================= CONFIG =================
@@ -370,7 +564,7 @@ def save_settings(settings):
         os.replace(temp_path, CONFIG_FILE)
         return True
     except OSError as err:
-        print(f"[!] Gagal menyimpan pengaturan: {err}")
+        emit(f"[!] Gagal menyimpan pengaturan: {err}")
         return False
 
 
@@ -491,6 +685,10 @@ class ResolverError(Exception):
 
 class RangeNotSupported(Exception):
     """Server tidak mau melayani HTTP Range (atau mengabaikannya)."""
+
+
+class DownloadCancelled(Exception):
+    """Unduhan dihentikan lewat request_stop()."""
 
 
 def _source(url, **kwargs):
@@ -1025,6 +1223,10 @@ def decrypt_mega_attr(encoded, key):
             ).decryptor()
             plain = decryptor.update(raw) + decryptor.finalize()
         except ImportError:
+            if ANDROID:
+                # Android tidak punya openssl CLI; nama file dibiarkan
+                # diambil dari Content-Disposition.
+                return None
             openssl = shutil.which("openssl")
             if not openssl:
                 return None
@@ -1248,26 +1450,26 @@ def prepare_target_path(folder, filename, total_size=None):
         except OSError:
             existing_size = -1
         if total_size and existing_size == total_size:
-            print(f"\n[i] File sudah ada dan lengkap: {filename}; dilewati.")
+            emit(f"\n[i] File sudah ada dan lengkap: {filename}; dilewati.")
             return EXISTING_COMPLETE
         new_path = resolve_unique_path(filepath)
-        print(
+        emit(
             f"\n[i] File sudah ada: {filename}. Mode otomatis: disimpan "
             f"sebagai {os.path.basename(new_path)}"
         )
         return new_path
 
-    print(f"\n[!] File sudah ada: {filename}")
-    print("1. Timpa file lama")
-    print("2. Simpan dengan nama baru otomatis")
-    print("3. Batalkan download")
+    emit(f"\n[!] File sudah ada: {filename}")
+    emit("1. Timpa file lama")
+    emit("2. Simpan dengan nama baru otomatis")
+    emit("3. Batalkan download")
     opsi = input("Pilih tindakan [1/2/3]: ").strip()
 
     if opsi == "1":
         return filepath
     if opsi == "2":
         new_path = resolve_unique_path(filepath)
-        print(f"[i] Nama baru: {os.path.basename(new_path)}")
+        emit(f"[i] Nama baru: {os.path.basename(new_path)}")
         return new_path
     return None
 
@@ -1294,7 +1496,7 @@ _INSTANCE_LOCK = {"handle": None, "held": False}
 
 def acquire_instance_lock():
     """Cegah dua instance menulis config/history bersamaan."""
-    if fcntl is None or _INSTANCE_LOCK["held"]:
+    if ANDROID or fcntl is None or _INSTANCE_LOCK["held"]:
         return True
 
     try:
@@ -1309,12 +1511,12 @@ def acquire_instance_lock():
         handle.seek(0)
         owner = handle.read().strip() or "proses lain"
         handle.close()
-        print(
+        emit(
             "\n[!] Aplikasi lain sedang berjalan "
             f"({owner}). Tutup dulu instance itu, atau tunggu "
             "prosesnya selesai."
         )
-        print(f"[i] Lock file: {LOCK_FILE}")
+        emit(f"[i] Lock file: {LOCK_FILE}")
         return False
 
     handle.seek(0)
@@ -1366,8 +1568,17 @@ def notify(title, message):
     message = str(message or "")
     sent = []
 
-    if SETTINGS.get("notify_termux") and shutil.which(
-        "termux-notification"
+    if _NOTIFIER is not None:
+        try:
+            _NOTIFIER(title, message)
+            sent.append("android")
+        except Exception:
+            pass
+
+    if (
+        not ANDROID
+        and SETTINGS.get("notify_termux")
+        and shutil.which("termux-notification")
     ):
         if _run_quiet(
             [
@@ -1380,7 +1591,11 @@ def notify(title, message):
         ):
             sent.append("termux")
 
-    if SETTINGS.get("notify_desktop") and shutil.which("notify-send"):
+    if (
+        not ANDROID
+        and SETTINGS.get("notify_desktop")
+        and shutil.which("notify-send")
+    ):
         if _run_quiet(["notify-send", title, message]):
             sent.append("desktop")
 
@@ -1416,9 +1631,11 @@ def notify(title, message):
 
 def notification_channels_available():
     channels = []
-    if shutil.which("termux-notification"):
+    if _NOTIFIER is not None:
+        channels.append("Android")
+    if not ANDROID and shutil.which("termux-notification"):
         channels.append("Termux")
-    if shutil.which("notify-send"):
+    if not ANDROID and shutil.which("notify-send"):
         channels.append("Desktop")
     if SETTINGS.get("notify_telegram_token") and SETTINGS.get(
         "notify_telegram_chat"
@@ -1458,13 +1675,13 @@ def check_download_space(folder, needed_bytes, interactive=True):
         return True
 
     if needed:
-        print(
+        emit(
             f"\n[!] Ruang disk tidak cukup: butuh {format_size(needed)} "
             f"+ cadangan {format_size(reserve)}, tersedia "
             f"{format_size(free)}."
         )
     else:
-        print(
+        emit(
             f"\n[!] Ruang disk tersisa {format_size(free)}, di bawah "
             f"cadangan {format_size(reserve)}."
         )
@@ -1852,6 +2069,10 @@ def ask_export_path(label, default_path):
 def confirm_overwrite(path):
     if not os.path.exists(path):
         return True
+    if ANDROID:
+        # Aplikasi memilih nama file sendiri lewat SAF; jangan menimpa
+        # data tanpa persetujuan dan jangan menunggu input().
+        return False
     answer = input(
         f"[!] File sudah ada:\n    {path}\nTimpa file ini? [y/N]: "
     ).strip().lower()
@@ -2374,19 +2595,19 @@ def fetch_kurama_access_token(session, app_url, env, episode_url):
 
 def fetch_dynamic_download_html(session, episode_url, initial_html):
     """Muat ulang halaman dengan token agar bagian tautan unduhan terisi."""
-    print("[i] Tautan belum ada di HTML awal. Mengikuti alur token situs...")
+    emit("[i] Tautan belum ada di HTML awal. Mengikuti alur token situs...")
 
     soup = BeautifulSoup(initial_html, "html.parser")
     app_url, env, kk = fetch_kurama_env(session, episode_url, initial_html)
 
     if kk:
-        print(f"[i] Kunci halaman (data-kk): {kk}")
+        emit(f"[i] Kunci halaman (data-kk): {kk}")
     else:
-        print("[!] Atribut data-kk tidak ditemukan; memakai konfigurasi cadangan.")
+        emit("[!] Atribut data-kk tidak ditemukan; memakai konfigurasi cadangan.")
 
     token = fetch_kurama_access_token(session, app_url, env, episode_url)
     if not token:
-        print("[!] Gagal mendapatkan token akses halaman.")
+        emit("[!] Gagal mendapatkan token akses halaman.")
         return None
 
     # check-episode/check-batch menentukan nomor halaman yang diminta JS.
@@ -2443,7 +2664,7 @@ def fetch_dynamic_download_html(session, episode_url, initial_html):
         }
     )
 
-    print("[+] Meminta halaman tautan unduhan (POST + token)...")
+    emit("[+] Meminta halaman tautan unduhan (POST + token)...")
     resp = session.post(
         episode_url,
         params=params,
@@ -2556,7 +2777,7 @@ def parse_links_from_html(html, episode_url):
 
 def extract_links_from_episode(episode_url):
     episode_url = adapt_site_url(episode_url)
-    print("\n[+] Mengambil halaman episode...")
+    emit("\n[+] Mengambil halaman episode...")
 
     session = requests.Session()
     session.headers.update(BASE_HEADERS)
@@ -2564,16 +2785,16 @@ def extract_links_from_episode(episode_url):
     try:
         html = fetch_episode_html(episode_url, session=session)
     except requests.exceptions.Timeout:
-        print("[!] Koneksi timeout saat mengambil halaman.")
+        emit("[!] Koneksi timeout saat mengambil halaman.")
         return []
     except requests.exceptions.ConnectionError:
-        print("[!] Gagal terhubung ke server.")
+        emit("[!] Gagal terhubung ke server.")
         return []
     except requests.exceptions.HTTPError as err:
-        print(f"[!] HTTP Error: {err}")
+        emit(f"[!] HTTP Error: {err}")
         return []
     except Exception as err:
-        print(f"[!] Gagal memuat halaman: {err}")
+        emit(f"[!] Gagal memuat halaman: {err}")
         return []
 
     links = parse_links_from_html(html, episode_url)
@@ -2596,13 +2817,13 @@ def extract_links_from_episode(episode_url):
                 html,
             )
         except requests.exceptions.Timeout:
-            print("[!] Timeout saat meminta tautan dinamis.")
+            emit("[!] Timeout saat meminta tautan dinamis.")
         except requests.exceptions.ConnectionError:
-            print("[!] Gagal terhubung saat meminta tautan dinamis.")
+            emit("[!] Gagal terhubung saat meminta tautan dinamis.")
         except requests.exceptions.HTTPError as err:
-            print(f"[!] HTTP Error saat meminta tautan dinamis: {err}")
+            emit(f"[!] HTTP Error saat meminta tautan dinamis: {err}")
         except Exception as err:
-            print(f"[!] Gagal memuat tautan dinamis: {err}")
+            emit(f"[!] Gagal memuat tautan dinamis: {err}")
 
         if dynamic_html:
             dynamic_links = parse_links_from_html(dynamic_html, episode_url)
@@ -2626,14 +2847,14 @@ def extract_links_from_episode(episode_url):
                 added += 1
 
             if any(item["url"] for item in dynamic_links):
-                print(f"[+] Tautan dinamis berhasil dimuat ({added} tombol baru).")
+                emit(f"[+] Tautan dinamis berhasil dimuat ({added} tombol baru).")
             else:
-                print("[!] Halaman dinamis tetap tidak memuat tombol unduhan.")
-                print(
+                emit("[!] Halaman dinamis tetap tidak memuat tombol unduhan.")
+                emit(
                     "[i] Episode baru biasanya butuh ~2 menit sebelum tautan "
                     "tersedia. Coba lagi setelah countdown selesai."
                 )
-                print(
+                emit(
                     "[i] Jika tetap gagal, konstanta authorization situs "
                     "mungkin berubah. Set environment variable "
                     "KURAMA_LOAD_AUTH dengan nilai terbaru."
@@ -2760,27 +2981,27 @@ def collect_anime_episodes(
                 html = fetch_episode_html(page_url, session=session)
             except requests.exceptions.Timeout:
                 if pages == 0:
-                    print("[!] Koneksi timeout saat mengambil halaman anime.")
+                    emit("[!] Koneksi timeout saat mengambil halaman anime.")
                     return []
-                print("[!] Timeout saat memuat halaman episode berikutnya.")
+                emit("[!] Timeout saat memuat halaman episode berikutnya.")
                 break
             except requests.exceptions.ConnectionError:
                 if pages == 0:
-                    print("[!] Gagal terhubung ke server.")
+                    emit("[!] Gagal terhubung ke server.")
                     return []
-                print("[!] Gagal terhubung saat memuat halaman episode berikutnya.")
+                emit("[!] Gagal terhubung saat memuat halaman episode berikutnya.")
                 break
             except requests.exceptions.HTTPError as err:
                 if pages == 0:
-                    print(f"[!] HTTP Error: {err}")
+                    emit(f"[!] HTTP Error: {err}")
                     return []
-                print(f"[!] HTTP Error saat memuat halaman episode berikutnya: {err}")
+                emit(f"[!] HTTP Error saat memuat halaman episode berikutnya: {err}")
                 break
             except Exception as err:
                 if pages == 0:
-                    print(f"[!] Gagal memuat halaman anime: {err}")
+                    emit(f"[!] Gagal memuat halaman anime: {err}")
                     return []
-                print(f"[!] Gagal memuat halaman episode berikutnya: {err}")
+                emit(f"[!] Gagal memuat halaman episode berikutnya: {err}")
                 break
 
         for number, url in parse_anime_episodes_from_html(html, anime_url):
@@ -2796,10 +3017,10 @@ def collect_anime_episodes(
         page_url = next_url
 
     if pages > 1:
-        print(f"[i] {pages} halaman daftar episode dimuat.")
+        emit(f"[i] {pages} halaman daftar episode dimuat.")
 
     if page_url and pages >= max_pages:
-        print(
+        emit(
             f"[!] Batas {max_pages} halaman tercapai; "
             "daftar episode mungkin belum lengkap."
         )
@@ -2810,7 +3031,7 @@ def collect_anime_episodes(
 def fetch_anime_episodes(anime_url, max_pages=100):
     """Ambil daftar URL episode dari seluruh halaman detail anime."""
     anime_url = adapt_site_url(anime_url)
-    print("\n[+] Mengambil daftar episode dari halaman anime...")
+    emit("\n[+] Mengambil daftar episode dari halaman anime...")
 
     session = requests.Session()
     session.headers.update(BASE_HEADERS)
@@ -2848,7 +3069,7 @@ def fetch_anime_title_for_url(url):
 def fetch_anime_info(anime_url):
     """Ambil judul + seluruh daftar episode halaman anime."""
     anime_url = adapt_site_url(anime_url)
-    print("\n[+] Mengambil info anime...")
+    emit("\n[+] Mengambil info anime...")
 
     session = requests.Session()
     session.headers.update(BASE_HEADERS)
@@ -2856,16 +3077,16 @@ def fetch_anime_info(anime_url):
     try:
         html = fetch_episode_html(anime_url, session=session)
     except requests.exceptions.Timeout:
-        print("[!] Koneksi timeout saat mengambil halaman anime.")
+        emit("[!] Koneksi timeout saat mengambil halaman anime.")
         return None
     except requests.exceptions.ConnectionError:
-        print("[!] Gagal terhubung ke server.")
+        emit("[!] Gagal terhubung ke server.")
         return None
     except requests.exceptions.HTTPError as err:
-        print(f"[!] HTTP Error: {err}")
+        emit(f"[!] HTTP Error: {err}")
         return None
     except Exception as err:
-        print(f"[!] Gagal memuat halaman anime: {err}")
+        emit(f"[!] Gagal memuat halaman anime: {err}")
         return None
 
     title = extract_anime_title(html) or anime_url
@@ -3111,19 +3332,19 @@ def search_anime(keyword, page=1, base_url=None, session=None):
         alt_url = adapt_site_url(url, base=active)
         if alt_url == url:
             if isinstance(err, requests.exceptions.Timeout):
-                print("[!] Koneksi timeout saat mencari.")
+                emit("[!] Koneksi timeout saat mencari.")
             elif isinstance(err, requests.exceptions.ConnectionError):
-                print(f"[!] Gagal terhubung ke {base}.")
+                emit(f"[!] Gagal terhubung ke {base}.")
             else:
-                print(f"[!] HTTP Error saat mencari: {err}")
+                emit(f"[!] HTTP Error saat mencari: {err}")
             return None
 
-        print(f"[i] Domain berubah; mencoba {urlparse(alt_url).netloc}...")
+        emit(f"[i] Domain berubah; mencoba {urlparse(alt_url).netloc}...")
         try:
             resp = http.get(alt_url, headers=headers, timeout=(15, 30))
             resp.raise_for_status()
         except requests.exceptions.RequestException:
-            print(f"[!] Gagal mencari di {urlparse(alt_url).netloc}.")
+            emit(f"[!] Gagal mencari di {urlparse(alt_url).netloc}.")
             return None
 
     results = SearchResults(parse_search_results(resp.text, resp.url))
@@ -3135,14 +3356,14 @@ def search_anime(keyword, page=1, base_url=None, session=None):
 def diagnose_episode_page(episode_url):
     """Bedah halaman episode: tampilkan HTML asli tombol dan petunjuk JavaScript."""
     episode_url = adapt_site_url(episode_url)
-    print("\n[+] Mengambil halaman untuk diagnosa...")
+    emit("\n[+] Mengambil halaman untuk diagnosa...")
     headers = dict(BASE_HEADERS)
     headers["Referer"] = episode_url
 
     try:
         resp = requests.get(episode_url, headers=headers, timeout=(15, 30))
     except Exception as err:
-        print(f"[!] Gagal memuat halaman: {err}")
+        emit(f"[!] Gagal memuat halaman: {err}")
         return
 
     html = resp.text
@@ -3153,36 +3374,36 @@ def diagnose_episode_page(episode_url):
         os.makedirs(out_dir, exist_ok=True)
         with open(out_path, "w", encoding="utf-8") as file:
             file.write(html)
-        print(f"[i] HTML mentah disimpan: {os.path.abspath(out_path)}")
+        emit(f"[i] HTML mentah disimpan: {os.path.abspath(out_path)}")
     except OSError as err:
-        print(f"[!] Gagal menyimpan HTML: {err}")
+        emit(f"[!] Gagal menyimpan HTML: {err}")
 
-    print(f"\nStatus      : {resp.status_code}")
-    print(f"URL akhir   : {resp.url}")
-    print(f"Content-Type: {resp.headers.get('Content-Type', '?')}")
-    print(f"Ukuran HTML : {len(html)} karakter")
+    emit(f"\nStatus      : {resp.status_code}")
+    emit(f"URL akhir   : {resp.url}")
+    emit(f"Content-Type: {resp.headers.get('Content-Type', '?')}")
+    emit(f"Ukuran HTML : {len(html)} karakter")
 
     low = html.lower()
     if "just a moment" in low or "cf-chl" in low:
-        print("[!] Indikasi halaman tantangan Cloudflare (bukan halaman asli).")
+        emit("[!] Indikasi halaman tantangan Cloudflare (bukan halaman asli).")
 
     soup = BeautifulSoup(html, "html.parser")
 
     label_nodes = soup.find_all(
         string=re.compile(r"^\s*(Extra\s*\d*|kDrive|kTurbo|MEGA)\s*$", re.IGNORECASE)
     )
-    print(f"\nTeks tombol (Extra/kDrive/kTurbo/MEGA) di HTML: {len(label_nodes)}")
+    emit(f"\nTeks tombol (Extra/kDrive/kTurbo/MEGA) di HTML: {len(label_nodes)}")
 
     if not label_nodes:
-        print("[!] Tombol tidak ada di HTML awal -> kemungkinan dirender JavaScript.")
+        emit("[!] Tombol tidak ada di HTML awal -> kemungkinan dirender JavaScript.")
 
     for node in label_nodes[:4]:
         element = node.parent
-        print("\n--- tombol ---")
-        print(str(element)[:300])
+        emit("\n--- tombol ---")
+        emit(str(element)[:300])
         if element.parent is not None:
-            print("parent:", describe_tag(element.parent)[:200])
-        print("URL terdeteksi:", collect_urls(element, episode_url) or "tidak ada")
+            emit("parent:", describe_tag(element.parent)[:200])
+        emit("URL terdeteksi:", collect_urls(element, episode_url) or "tidak ada")
 
     metas = []
     for meta in soup.find_all("meta"):
@@ -3190,13 +3411,13 @@ def diagnose_episode_page(episode_url):
         if re.search(r"token|csrf|key", name, re.IGNORECASE):
             metas.append(name)
     if metas:
-        print("\nMeta token/csrf:", ", ".join(metas))
+        emit("\nMeta token/csrf:", ", ".join(metas))
 
     scripts = soup.find_all("script")
     srcs = [s.get("src") for s in scripts if s.get("src")]
-    print(f"\nScript eksternal: {len(srcs)}")
+    emit(f"\nScript eksternal: {len(srcs)}")
     for src in srcs[:15]:
-        print("  ", urljoin(episode_url, src))
+        emit("  ", urljoin(episode_url, src))
 
     snippets = []
     pattern = re.compile(r"(kdrive|kturbo|download|ajax|fetch\(|axios|/api/)", re.IGNORECASE)
@@ -3213,18 +3434,18 @@ def diagnose_episode_page(episode_url):
             break
 
     if snippets:
-        print("\nCuplikan script inline yang relevan:")
+        emit("\nCuplikan script inline yang relevan:")
         for snippet in snippets:
-            print("  ...", snippet)
+            emit("  ...", snippet)
 
-    print("\n[+] Mencoba memuat tautan dinamis (alur token)...")
+    emit("\n[+] Mencoba memuat tautan dinamis (alur token)...")
     session = requests.Session()
     session.headers.update(BASE_HEADERS)
 
     try:
         dynamic_html = fetch_dynamic_download_html(session, episode_url, html)
     except Exception as err:
-        print(f"[!] Gagal memuat tautan dinamis: {err}")
+        emit(f"[!] Gagal memuat tautan dinamis: {err}")
         dynamic_html = None
 
     if dynamic_html:
@@ -3232,22 +3453,22 @@ def diagnose_episode_page(episode_url):
         try:
             with open(dyn_path, "w", encoding="utf-8") as file:
                 file.write(dynamic_html)
-            print(f"[i] HTML dinamis disimpan: {os.path.abspath(dyn_path)}")
+            emit(f"[i] HTML dinamis disimpan: {os.path.abspath(dyn_path)}")
         except OSError as err:
-            print(f"[!] Gagal menyimpan HTML dinamis: {err}")
+            emit(f"[!] Gagal menyimpan HTML dinamis: {err}")
 
         dynamic_links = parse_links_from_html(dynamic_html, episode_url)
         with_url = [item for item in dynamic_links if item["url"]]
-        print(
+        emit(
             f"[i] Tombol dari halaman dinamis: {len(dynamic_links)} "
             f"({len(with_url)} punya URL)"
         )
         for item in dynamic_links[:10]:
-            print(f"   - [{item['label']}] {item['url'] or '(tanpa URL)'}")
+            emit(f"   - [{item['label']}] {item['url'] or '(tanpa URL)'}")
         if len(dynamic_links) > 10:
-            print("   - ...")
+            emit("   - ...")
 
-    print("\n[i] Kirim hasil di atas (atau isi debug_episode.html) untuk dianalisis.")
+    emit("\n[i] Kirim hasil di atas (atau isi debug_episode.html) untuk dianalisis.")
 
 
 def _extension_from_content_type(content_type):
@@ -3290,7 +3511,8 @@ def _throttle_download(session_bytes, started, limit_bps):
 
 def verify_media_file(path):
     """Cek opsional dengan ffprobe. Return (ok, pesan) atau None jika lewati."""
-    if not SETTINGS.get("verify_media"):
+    if ANDROID or not SETTINGS.get("verify_media"):
+        # Di Android tidak ada ffprobe; verifikasi media dilewati.
         return None
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
@@ -3531,7 +3753,7 @@ def _download_single(
                 )
 
         with open(filepath, mode) as file:
-            with tqdm(
+            with _bar(
                 total=total_size if total_size else None,
                 initial=downloaded,
                 unit="B",
@@ -3541,6 +3763,8 @@ def _download_single(
                 ncols=80,
             ) as bar:
                 for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
+                    if _STOP.is_set():
+                        raise DownloadCancelled("Dibatalkan pengguna")
                     if not chunk:
                         continue
                     file.write(chunk)
@@ -3718,7 +3942,7 @@ def _download_range_worker(
     attempts = 0
 
     while position <= end:
-        if stop_event.is_set():
+        if stop_event.is_set() or _STOP.is_set():
             return
 
         try:
@@ -3763,7 +3987,7 @@ def _download_range_worker(
                     ):
                         # Cek stop di setiap chunk supaya Ctrl+C / error
                         # di bagian lain langsung menghentikan thread ini.
-                        if stop_event.is_set():
+                        if stop_event.is_set() or _STOP.is_set():
                             return
                         if not chunk:
                             continue
@@ -3821,7 +4045,7 @@ def _download_parallel(
 
     executor = ThreadPoolExecutor(max_workers=threads)
     try:
-        with tqdm(
+        with _bar(
             total=total_size,
             initial=progress.done_bytes(),
             unit="B",
@@ -3865,6 +4089,9 @@ def _download_parallel(
     finally:
         executor.shutdown(wait=True)
         progress.save()
+
+    if _STOP.is_set():
+        raise DownloadCancelled("Dibatalkan pengguna")
 
     if errors:
         raise errors[0]
@@ -3912,7 +4139,7 @@ def decrypt_mega_file(encrypted_path, decrypted_path, key, iv, total_size=None):
         with open(encrypted_path, "rb") as source, open(
             decrypted_path, "wb"
         ) as target:
-            with tqdm(
+            with _bar(
                 total=progress_total,
                 unit="B",
                 unit_scale=True,
@@ -3921,6 +4148,8 @@ def decrypt_mega_file(encrypted_path, decrypted_path, key, iv, total_size=None):
                 ncols=80,
             ) as bar:
                 while True:
+                    if _STOP.is_set():
+                        raise DownloadCancelled("Dibatalkan pengguna")
                     chunk = source.read(1024 * 1024)
                     if not chunk:
                         break
@@ -3933,6 +4162,13 @@ def decrypt_mega_file(encrypted_path, decrypted_path, key, iv, total_size=None):
                 if use_method == "update":
                     target.write(decryptor.finalize())
         return True
+
+    if ANDROID:
+        # Android hanya memakai library, tidak pernah shell ke openssl.
+        raise ResolverError(
+            "Butuh pycryptodome atau cryptography untuk mendekripsi MEGA. "
+            "Install: pip install pycryptodome (atau cryptography)."
+        )
 
     openssl = shutil.which("openssl")
     if not openssl:
@@ -3962,7 +4198,7 @@ def decrypt_mega_file(encrypted_path, decrypted_path, key, iv, total_size=None):
         )
 
         try:
-            with tqdm(
+            with _bar(
                 total=progress_total,
                 unit="B",
                 unit_scale=True,
@@ -4017,7 +4253,7 @@ def download_file(url, folder, custom_name=None, referer=None):
     skipped_existing = False
 
     try:
-        print("\n[+] Menyiapkan link download...")
+        emit("\n[+] Menyiapkan link download...")
         log_event("DOWNLOAD", f"Mulai: {url}")
         source = resolve_download_source(
             url,
@@ -4027,10 +4263,10 @@ def download_file(url, folder, custom_name=None, referer=None):
         )
 
         if source.get("note"):
-            print(f"[i] Sumber     : {source['note']}")
+            emit(f"[i] Sumber     : {source['note']}")
         if source["url"] != url:
-            print("[i] Link langsung:")
-            print("   ", source["url"])
+            emit("[i] Link langsung:")
+            emit("   ", source["url"])
 
         probe = _probe_source(session, source, referer=referer)
         total_size = probe["total"] or source.get("size") or 0
@@ -4044,7 +4280,7 @@ def download_file(url, folder, custom_name=None, referer=None):
             completed = True
             return True
         if not filepath:
-            print("\n[!] Download dibatalkan.")
+            emit("\n[!] Download dibatalkan.")
             _DOWNLOAD_CANCELLED = True
             _DOWNLOAD_ABORT_REASON = "Dibatalkan pengguna"
             return False
@@ -4097,7 +4333,7 @@ def download_file(url, folder, custom_name=None, referer=None):
         if not check_download_space(
             folder, needed_bytes, interactive=is_interactive()
         ):
-            print("\n[!] Download dibatalkan karena ruang disk.")
+            emit("\n[!] Download dibatalkan karena ruang disk.")
             _DOWNLOAD_CANCELLED = True
             _DOWNLOAD_ABORT_REASON = "Ruang disk tidak cukup"
             return False
@@ -4106,7 +4342,7 @@ def download_file(url, folder, custom_name=None, referer=None):
         resume_offset = 0
         if parallel_progress is not None:
             done_now = parallel_progress.done_bytes()
-            print(
+            emit(
                 f"[i] Melanjutkan unduhan paralel: {format_size(done_now)} "
                 f"({done_now / total_size * 100:.1f}%) sudah ada."
             )
@@ -4123,7 +4359,7 @@ def download_file(url, folder, custom_name=None, referer=None):
                     if total_size
                     else "?"
                 )
-                print(
+                emit(
                     f"[i] Melanjutkan unduhan: {format_size(resume_offset)} "
                     f"({percent}) sudah ada."
                 )
@@ -4138,14 +4374,14 @@ def download_file(url, folder, custom_name=None, referer=None):
             else DOWNLOAD_THREADS
         )
 
-        print("\n[+] File       :", final_filename)
-        print(
+        emit("\n[+] File       :", final_filename)
+        emit(
             "[+] Ukuran     :",
             format_size(total_size) if total_size else "Unknown",
         )
-        print("[+] Lokasi     :", os.path.abspath(filepath))
+        emit("[+] Lokasi     :", os.path.abspath(filepath))
         if source.get("decrypt"):
-            print(
+            emit(
                 "[+] Mode       : MEGA terenkripsi (AES-128-CTR)"
                 + (
                     f", {parallel_threads} koneksi"
@@ -4154,17 +4390,17 @@ def download_file(url, folder, custom_name=None, referer=None):
                 )
             )
         elif resume_offset:
-            print("[+] Mode       : lanjutan (single-stream)")
+            emit("[+] Mode       : lanjutan (single-stream)")
         elif use_parallel and parallel_progress is not None:
-            print(
+            emit(
                 f"[+] Mode       : lanjutan paralel "
                 f"({parallel_threads} koneksi)"
             )
         elif use_parallel:
-            print(f"[+] Mode       : paralel ({parallel_threads} koneksi)")
+            emit(f"[+] Mode       : paralel ({parallel_threads} koneksi)")
         else:
-            print("[+] Mode       : single-stream")
-        print("\n[+] Download dimulai...\n")
+            emit("[+] Mode       : single-stream")
+        emit("\n[+] Download dimulai...\n")
 
         start_time = time.time()
 
@@ -4221,7 +4457,7 @@ def download_file(url, folder, custom_name=None, referer=None):
                             "nanti atau pakai mirror lain."
                         ) from err
                     url_refreshes += 1
-                    print(
+                    emit(
                         "\n[!] MEGA menolak link sementara (HTTP 403). "
                         f"Meminta link baru ({url_refreshes}/"
                         f"{MEGA_MAX_URL_REFRESH}) dan melanjutkan..."
@@ -4266,8 +4502,8 @@ def download_file(url, folder, custom_name=None, referer=None):
                 # koneksi paralel (403/429/503): ulang sebagai single-stream.
                 # Kegagalan jaringan (putus/timeout) sengaja TIDAK masuk
                 # sini supaya .part dan progres tetap ada untuk dilanjutkan.
-                print(f"\n[!] Download paralel gagal: {err}")
-                print("[i] Mencoba single-stream...")
+                emit(f"\n[!] Download paralel gagal: {err}")
+                emit("[i] Mencoba single-stream...")
                 if os.path.exists(download_target):
                     os.remove(download_target)
                 remove_parallel_state(state_path)
@@ -4290,7 +4526,7 @@ def download_file(url, folder, custom_name=None, referer=None):
         download_elapsed = time.time() - start_time
 
         if source.get("decrypt"):
-            print("\n[+] Mendekripsi file MEGA...\n")
+            emit("\n[+] Mendekripsi file MEGA...\n")
             decrypt_mega_file(
                 encrypted_path,
                 decrypted_path,
@@ -4314,19 +4550,19 @@ def download_file(url, folder, custom_name=None, referer=None):
         elapsed = time.time() - start_time
         speed = (downloaded / download_elapsed) if download_elapsed > 0 else 0
 
-        print("\n" + "=" * 55)
-        print("[✓] DOWNLOAD SELESAI")
-        print("=" * 55)
-        print("File       :", final_filename)
-        print("Total      :", format_size(downloaded))
-        print("Kecepatan  :", format_size(speed) + "/s")
-        print("Waktu      :", f"{elapsed:.1f} detik")
-        print("Folder     :", os.path.abspath(folder))
-        print("=" * 55)
+        emit("\n" + "=" * 55)
+        emit("[✓] DOWNLOAD SELESAI")
+        emit("=" * 55)
+        emit("File       :", final_filename)
+        emit("Total      :", format_size(downloaded))
+        emit("Kecepatan  :", format_size(speed) + "/s")
+        emit("Waktu      :", f"{elapsed:.1f} detik")
+        emit("Folder     :", os.path.abspath(folder))
+        emit("=" * 55)
 
         verification = verify_media_file(filepath)
         if verification and not verification[0]:
-            print(
+            emit(
                 f"\n[!] Verifikasi media: {verification[1]}. "
                 "File dipertahankan; coba unduh ulang dari mirror lain "
                 "kalau hasilnya tidak bisa diputar."
@@ -4340,27 +4576,31 @@ def download_file(url, folder, custom_name=None, referer=None):
                 f"{final_filename}: {verification[1]}",
             )
         elif verification:
-            print(f"[i] Verifikasi media: {verification[1]}")
+            emit(f"[i] Verifikasi media: {verification[1]}")
 
     except ResolverError as error:
         _DOWNLOAD_ABORT_REASON = str(error)
-        print(f"\n[!] {error}")
+        emit(f"\n[!] {error}")
     except requests.exceptions.Timeout:
         _DOWNLOAD_ABORT_REASON = "Koneksi timeout"
-        print("\n[!] Koneksi timeout.")
+        emit("\n[!] Koneksi timeout.")
     except requests.exceptions.ConnectionError:
         _DOWNLOAD_ABORT_REASON = "Gagal terhubung ke server"
-        print("\n[!] Gagal terhubung ke server.")
+        emit("\n[!] Gagal terhubung ke server.")
     except requests.exceptions.HTTPError as error:
         _DOWNLOAD_ABORT_REASON = f"HTTP Error: {error}"
-        print(f"\n[!] HTTP Error: {error}")
+        emit(f"\n[!] HTTP Error: {error}")
+    except DownloadCancelled:
+        _DOWNLOAD_CANCELLED = True
+        _DOWNLOAD_ABORT_REASON = "Dibatalkan pengguna"
+        emit("\n[!] Download dibatalkan.")
     except KeyboardInterrupt:
         _DOWNLOAD_CANCELLED = True
         _DOWNLOAD_ABORT_REASON = "Dibatalkan pengguna"
-        print("\n[!] Download dibatalkan pengguna.")
+        emit("\n[!] Download dibatalkan pengguna.")
     except Exception as error:
         _DOWNLOAD_ABORT_REASON = f"Error: {error}"
-        print(f"\n[!] Error: {error}")
+        emit(f"\n[!] Error: {error}")
     finally:
         try:
             session.close()
@@ -4379,7 +4619,7 @@ def download_file(url, folder, custom_name=None, referer=None):
                 if path and os.path.exists(path)
             ]
             if kept:
-                print(
+                emit(
                     "[i] Bagian yang sudah terunduh disimpan. "
                     "Jalankan lagi perintah yang sama untuk melanjutkan."
                 )
@@ -4443,7 +4683,7 @@ def load_subscriptions():
         with open(SUBSCRIPTION_FILE, "r", encoding="utf-8") as file:
             data = json.load(file)
     except (OSError, json.JSONDecodeError) as err:
-        print(f"[!] Gagal membaca file langganan: {err}")
+        emit(f"[!] Gagal membaca file langganan: {err}")
         return {}
 
     subscriptions = data.get("subscriptions", {})
@@ -4464,7 +4704,7 @@ def save_subscriptions(subscriptions):
         os.replace(temp_path, SUBSCRIPTION_FILE)
         return True
     except OSError as err:
-        print(f"[!] Gagal menyimpan file langganan: {err}")
+        emit(f"[!] Gagal menyimpan file langganan: {err}")
         return False
 
 
@@ -4589,7 +4829,7 @@ def backup_subscriptions():
         _prune_backups(BACKUP_DIR, "subscriptions-", keep=10)
         return path
     except OSError as err:
-        print(f"[!] Gagal membuat backup langganan: {err}")
+        emit(f"[!] Gagal membuat backup langganan: {err}")
         return None
 
 
@@ -4597,17 +4837,17 @@ def export_subscriptions(path=None, interactive=True):
     """Export semua langganan ke JSON yang bisa diimpor kembali."""
     subscriptions = load_subscriptions()
     if not subscriptions:
-        print("\n[i] Belum ada langganan untuk diekspor.")
+        emit("\n[i] Belum ada langganan untuk diekspor.")
         return False
 
     if path is None:
         default = default_export_path("kurama-subscriptions", "json")
-        print(f"\n[i] {len(subscriptions)} langganan siap diekspor.")
+        emit(f"\n[i] {len(subscriptions)} langganan siap diekspor.")
         path = ask_export_path(
             "Lokasi file export langganan", default
         )
         if interactive and not confirm_overwrite(path):
-            print("[i] Export dibatalkan.")
+            emit("[i] Export dibatalkan.")
             return False
     else:
         path = os.path.abspath(os.path.expanduser(str(path)))
@@ -4639,13 +4879,13 @@ def export_subscriptions(path=None, interactive=True):
                 os.remove(temp_path)
         except OSError:
             pass
-        print(f"\n[!] Gagal mengekspor langganan: {err}")
+        emit(f"\n[!] Gagal mengekspor langganan: {err}")
         return False
 
     size = os.path.getsize(path)
-    print(f"\n[✓] {len(subscriptions)} langganan diekspor:")
-    print(f"    {path}")
-    print(f"[i] Ukuran: {format_size(size)}")
+    emit(f"\n[✓] {len(subscriptions)} langganan diekspor:")
+    emit(f"    {path}")
+    emit(f"[i] Ukuran: {format_size(size)}")
     log_event(
         "SUBSCRIPTION",
         f"Export {len(subscriptions)} langganan ke {path}",
@@ -4804,16 +5044,16 @@ def apply_subscription_import(
         "meta": meta,
     }
 
-    print("\n[✓] Import langganan selesai.")
+    emit("\n[✓] Import langganan selesai.")
     if mode == "replace":
-        print(f"[i] Langganan diganti : {len(result)}")
+        emit(f"[i] Langganan diganti : {len(result)}")
     else:
-        print(f"[i] Baru ditambahkan : {added}")
-        print(f"[i] Diperbarui       : {updated}")
-        print(f"[i] Dilewati (duplikat): {skipped}")
-    print(f"[i] Total langganan  : {len(result)}")
+        emit(f"[i] Baru ditambahkan : {added}")
+        emit(f"[i] Diperbarui       : {updated}")
+        emit(f"[i] Dilewati (duplikat): {skipped}")
+    emit(f"[i] Total langganan  : {len(result)}")
     if backup_path:
-        print(f"[i] Backup data lama : {backup_path}")
+        emit(f"[i] Backup data lama : {backup_path}")
 
     log_event(
         "SUBSCRIPTION",
@@ -4827,15 +5067,15 @@ def apply_subscription_import(
 def import_subscriptions_file(path, mode="merge"):
     items, meta, invalid, error = read_subscription_import(path)
     if error:
-        print(f"\n[!] {error}")
+        emit(f"\n[!] {error}")
         return {"ok": False, "error": error}
     if not items:
         message = "File tidak berisi langganan yang valid."
-        print(f"\n[!] {message}")
+        emit(f"\n[!] {message}")
         return {"ok": False, "error": message}
 
     if invalid:
-        print(
+        emit(
             f"[i] {invalid} entri dilewati karena data tidak lengkap/"
             "tidak valid."
         )
@@ -4951,7 +5191,7 @@ def save_history(entries):
         os.replace(temp_path, HISTORY_FILE)
         return True
     except OSError as err:
-        print(f"[!] Gagal menyimpan riwayat: {err}")
+        emit(f"[!] Gagal menyimpan riwayat: {err}")
         return False
 
 
@@ -4985,7 +5225,7 @@ def purge_old_history(days=None, quiet=True):
     if removed:
         save_history(kept)
         if not quiet:
-            print(
+            emit(
                 f"[i] {removed} riwayat lebih lama dari {days} hari "
                 "dihapus otomatis."
             )
@@ -5058,7 +5298,7 @@ def save_failed_queue(items):
         os.replace(temp_path, FAILED_FILE)
         return True
     except OSError as err:
-        print(f"[!] Gagal menyimpan antrean gagal: {err}")
+        emit(f"[!] Gagal menyimpan antrean gagal: {err}")
         return False
 
 
@@ -5196,10 +5436,10 @@ def retry_failed_queue(auto=False, respect_backoff=False):
     """
     items = load_failed_queue()
     if not items:
-        print("\n[i] Antrean gagal kosong.")
+        emit("\n[i] Antrean gagal kosong.")
         return 0, 0
 
-    print(f"\n[+] Mencoba ulang {len(items)} item antrean gagal...")
+    emit(f"\n[+] Mencoba ulang {len(items)} item antrean gagal...")
     success = 0
     failed = 0
     deferred = 0
@@ -5215,17 +5455,17 @@ def retry_failed_queue(auto=False, respect_backoff=False):
             ready, why = retry_ready(entry)
             if not ready:
                 deferred += 1
-                print(
+                emit(
                     f"[i] {title}"
                     + (f" - episode {episode}" if episode else "")
                     + f": ditunda ({why})."
                 )
                 continue
 
-        print("\n" + "-" * 55)
-        print(f"[+] {title}" + (f" - episode {episode}" if episode else ""))
-        print(f"    {url}")
-        print(f"    Percobaan ke-{int(entry.get('attempts', 1)) + 1}")
+        emit("\n" + "-" * 55)
+        emit(f"[+] {title}" + (f" - episode {episode}" if episode else ""))
+        emit(f"    {url}")
+        emit(f"    Percobaan ke-{int(entry.get('attempts', 1)) + 1}")
 
         if not url:
             entry["attempts"] = int(entry.get("attempts", 1)) + 1
@@ -5280,7 +5520,7 @@ def retry_failed_queue(auto=False, respect_backoff=False):
             items.pop(key, None)
             save_failed_queue(items)
             success += 1
-            print("[✓] Berhasil dan dihapus dari antrean.")
+            emit("[✓] Berhasil dan dihapus dari antrean.")
         else:
             try:
                 entry["attempts"] = int(entry.get("attempts", 1)) + 1
@@ -5290,12 +5530,12 @@ def retry_failed_queue(auto=False, respect_backoff=False):
             items[key] = entry
             save_failed_queue(items)
             failed += 1
-            print("[!] Masih gagal; tetap di antrean.")
+            emit("[!] Masih gagal; tetap di antrean.")
             if _DOWNLOAD_CANCELLED:
-                print("[i] Dibatalkan pengguna; sisa antrean dilewati.")
+                emit("[i] Dibatalkan pengguna; sisa antrean dilewati.")
                 break
 
-    print(
+    emit(
         f"\n[i] Retry selesai: {success} berhasil, {failed} masih gagal"
         + (f", {deferred} ditunda." if deferred else ".")
     )
@@ -5393,7 +5633,7 @@ def create_full_backup(path=None, interactive=True):
         path = os.path.join(path, os.path.basename(default_backup_path()))
 
     if interactive and not confirm_overwrite(path):
-        print("[i] Backup dibatalkan.")
+        emit("[i] Backup dibatalkan.")
         return False
 
     manifest = {
@@ -5428,18 +5668,18 @@ def create_full_backup(path=None, interactive=True):
                 os.remove(path + ".tmp")
         except OSError:
             pass
-        print(f"\n[!] Gagal membuat backup lengkap: {err}")
+        emit(f"\n[!] Gagal membuat backup lengkap: {err}")
         return False
 
     _prune_backup_files(BACKUP_DIR, "kurama-backup-", ".zip", keep=10)
-    print(f"\n[✓] Backup lengkap dibuat: {path}")
-    print(f"[i] Isi: {', '.join(manifest['files']) or '-'}")
-    print(f"[i] Ukuran: {format_size(os.path.getsize(path))}")
+    emit(f"\n[✓] Backup lengkap dibuat: {path}")
+    emit(f"[i] Isi: {', '.join(manifest['files']) or '-'}")
+    emit(f"[i] Ukuran: {format_size(os.path.getsize(path))}")
     if "config.json" in manifest["files"] and (
         SETTINGS.get("notify_telegram_token")
         or SETTINGS.get("notify_webhook")
     ):
-        print(
+        emit(
             "[!] Backup ini berisi token/webhook notifikasi (plaintext). "
             "Simpan hanya di tempat aman dan jangan dibagikan."
         )
@@ -5458,7 +5698,7 @@ def restore_full_backup(path, interactive=True):
     """Pulihkan file dari backup ZIP; data lama diamankan dulu."""
     path = os.path.abspath(os.path.expanduser(str(path)))
     if not os.path.isfile(path):
-        print(f"\n[!] File backup tidak ditemukan: {path}")
+        emit(f"\n[!] File backup tidak ditemukan: {path}")
         return False
 
     try:
@@ -5473,7 +5713,7 @@ def restore_full_backup(path, interactive=True):
                 None,
                 "kurama-dl-full-backup",
             ):
-                print("[!] Format backup tidak dikenali.")
+                emit("[!] Format backup tidak dikenali.")
                 return False
 
             contents = {}
@@ -5484,25 +5724,25 @@ def restore_full_backup(path, interactive=True):
                 try:
                     parsed = json.loads(raw.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError) as err:
-                    print(f"[!] File {name} di backup rusak: {err}")
+                    emit(f"[!] File {name} di backup rusak: {err}")
                     return False
                 contents[name] = parsed
     except (OSError, zipfile.BadZipFile) as err:
-        print(f"\n[!] Gagal membaca backup: {err}")
+        emit(f"\n[!] Gagal membaca backup: {err}")
         return False
 
     if not contents:
-        print("\n[!] Backup tidak berisi file data yang dikenal.")
+        emit("\n[!] Backup tidak berisi file data yang dikenal.")
         return False
 
-    if interactive:
-        print(f"\n[i] Backup: {path}")
-        print(f"[i] File yang akan dipulihkan: {', '.join(contents)}")
+    if interactive and not ANDROID:
+        emit(f"\n[i] Backup: {path}")
+        emit(f"[i] File yang akan dipulihkan: {', '.join(contents)}")
         answer = input(
             "Timpa data saat ini dengan isi backup? [y/N]: "
         ).strip().lower()
         if answer not in ("y", "ya", "yes"):
-            print("[i] Restore dibatalkan.")
+            emit("[i] Restore dibatalkan.")
             return False
 
     # Amankan data saat ini dulu.
@@ -5517,7 +5757,7 @@ def restore_full_backup(path, interactive=True):
                 if name == "config.json":
                     restrict_file_permissions(copy_path)
     except OSError as err:
-        print(f"[!] Gagal membuat cadangan pengaman: {err}")
+        emit(f"[!] Gagal membuat cadangan pengaman: {err}")
         return False
 
     target_map = dict(FULL_BACKUP_FILES)
@@ -5534,13 +5774,13 @@ def restore_full_backup(path, interactive=True):
             os.replace(temp_path, target)
             written.append(name)
     except OSError as err:
-        print(f"\n[!] Gagal memulihkan data: {err}")
-        print(f"[i] Cadangan data lama: {safety_dir}")
+        emit(f"\n[!] Gagal memulihkan data: {err}")
+        emit(f"[i] Cadangan data lama: {safety_dir}")
         return False
 
-    print(f"\n[✓] Restore selesai: {', '.join(written)}")
-    print(f"[i] Data lama diamankan di: {safety_dir}")
-    print("[i] Tutup lalu buka ulang aplikasi agar semua pengaturan dipakai.")
+    emit(f"\n[✓] Restore selesai: {', '.join(written)}")
+    emit(f"[i] Data lama diamankan di: {safety_dir}")
+    emit("[i] Tutup lalu buka ulang aplikasi agar semua pengaturan dipakai.")
     log_event("BACKUP", f"Restore dari {path}: {', '.join(written)}")
     return True
 
@@ -6346,12 +6586,12 @@ def download_with_fallback(
         ]
 
     if not ordered:
-        print("[!] Tidak ada mirror yang punya URL untuk dicoba.")
+        emit("[!] Tidak ada mirror yang punya URL untuk dicoba.")
         return False, None
 
     total = len(ordered)
     for index, item in enumerate(ordered, start=1):
-        print(
+        emit(
             f"\n[i] Mirror {index}/{total}: "
             f"[{item['label']}] {item['quality']}"
         )
@@ -6359,12 +6599,12 @@ def download_with_fallback(
         if download_file(item["url"], folder, custom_name, referer=referer):
             return True, item
         if _DOWNLOAD_CANCELLED:
-            print("[i] Dibatalkan pengguna; mirror lain tidak dicoba.")
+            emit("[i] Dibatalkan pengguna; mirror lain tidak dicoba.")
             return False, item
         if index < total:
-            print("[!] Mirror ini gagal. Mencari mirror alternatif...")
+            emit("[!] Mirror ini gagal. Mencari mirror alternatif...")
 
-    print(
+    emit(
         f"\n[!] Semua {total} mirror gagal. "
         "Cek koneksi atau coba lagi nanti."
     )
@@ -6374,36 +6614,36 @@ def download_with_fallback(
 def check_subscriptions(auto=False):
     subscriptions = load_subscriptions()
     if not subscriptions:
-        print("\n[i] Belum ada langganan anime.")
+        emit("\n[i] Belum ada langganan anime.")
         notify("Langganan", "Belum ada langganan anime.")
         return
 
-    print(f"\n[+] Memeriksa {len(subscriptions)} langganan anime...")
+    emit(f"\n[+] Memeriksa {len(subscriptions)} langganan anime...")
     updates = []
     notified = []
 
     for key, sub in sorted_subscription_items(subscriptions):
         title = sub.get("title", key)
-        print(f"\n--- {title} ---")
+        emit(f"\n--- {title} ---")
 
         mode = str(sub.get("mode") or "auto").lower()
         if mode == "off":
-            print("[i] Mode langganan: nonaktif; dilewati.")
+            emit("[i] Mode langganan: nonaktif; dilewati.")
             continue
 
         anime_url = sub.get("url", "")
         if not anime_url:
-            print("[!] URL langganan kosong; dilewati.")
+            emit("[!] URL langganan kosong; dilewati.")
             continue
         active_url = adapt_site_url(anime_url)
         if active_url != anime_url:
-            print(f"[i] Domain lama diganti ke {urlparse(active_url).netloc}")
+            emit(f"[i] Domain lama diganti ke {urlparse(active_url).netloc}")
             sub["url"] = active_url
             anime_url = active_url
 
         episodes = fetch_anime_episodes(anime_url)
         if not episodes:
-            print("[!] Gagal mengambil daftar episode; dilewati.")
+            emit("[!] Gagal mengambil daftar episode; dilewati.")
             continue
 
         latest = episodes[-1][0]
@@ -6421,10 +6661,10 @@ def check_subscriptions(auto=False):
 
         if new_episodes:
             numbers = ", ".join(str(number) for number, _ in new_episodes)
-            print(f"[+] Episode baru: {numbers}")
+            emit(f"[+] Episode baru: {numbers}")
 
             if mode == "notify":
-                print("[i] Mode notify: tidak mengunduh otomatis.")
+                emit("[i] Mode notify: tidak mengunduh otomatis.")
                 sub["last_episode"] = latest
                 notified.append((title, new_episodes))
                 notify(
@@ -6440,7 +6680,7 @@ def check_subscriptions(auto=False):
                 limit = 0
             if limit > 0 and len(new_episodes) > limit:
                 skipped = len(new_episodes) - limit
-                print(
+                emit(
                     f"[i] Batas {limit} episode per cek; {skipped} episode "
                     "terlama dilewati."
                 )
@@ -6448,7 +6688,7 @@ def check_subscriptions(auto=False):
 
             updates.append((key, sub, new_episodes))
         else:
-            print(
+            emit(
                 f"[i] Tidak ada update "
                 f"(terakhir: {last_episode}, terbaru: {latest})."
             )
@@ -6461,22 +6701,22 @@ def check_subscriptions(auto=False):
     )
 
     if not updates:
-        print("\n[i] Semua langganan sudah up to date.")
+        emit("\n[i] Semua langganan sudah up to date.")
         return
 
-    print("\n[+] Ringkasan update:")
+    emit("\n[+] Ringkasan update:")
     for key, sub, new_episodes in updates:
         numbers = ", ".join(str(number) for number, _ in new_episodes)
-        print(f"  - {sub.get('title', key)}: episode {numbers}")
+        emit(f"  - {sub.get('title', key)}: episode {numbers}")
 
-    if auto:
-        print("\n[i] Mode otomatis: episode baru langsung diunduh.")
+    if auto or ANDROID:
+        emit("\n[i] Mode otomatis: episode baru langsung diunduh.")
     else:
         pilih = input(
             "\nDownload semua episode baru sekarang? [y/N]: "
         ).strip().lower()
         if pilih not in ("y", "ya", "yes"):
-            print(
+            emit(
                 "[i] Update tidak diunduh dan akan muncul lagi "
                 "saat cek berikutnya."
             )
@@ -6494,9 +6734,9 @@ def check_subscriptions(auto=False):
 
     for key, sub, new_episodes in updates:
         title = sub.get("title", key)
-        print("\n" + "=" * 55)
-        print(f"[+] {title}")
-        print("=" * 55)
+        emit("\n" + "=" * 55)
+        emit(f"[+] {title}")
+        emit("=" * 55)
 
         folder = anime_folder(
             title,
@@ -6505,11 +6745,11 @@ def check_subscriptions(auto=False):
         )
 
         for number, episode_url in new_episodes:
-            print(f"\n[+] Episode {number}")
-            print(f"    {episode_url}")
+            emit(f"\n[+] Episode {number}")
+            emit(f"    {episode_url}")
 
             if history_key(episode_url) in history:
-                print("[i] Sudah ada di riwayat; progres dimajukan.")
+                emit("[i] Sudah ada di riwayat; progres dimajukan.")
                 try:
                     if int(sub.get("last_episode", 0)) < number:
                         sub["last_episode"] = number
@@ -6522,12 +6762,12 @@ def check_subscriptions(auto=False):
             if queued and auto:
                 ready, why = retry_ready(queued)
                 if not ready:
-                    print(f"[i] Episode {number} ditunda: {why}.")
+                    emit(f"[i] Episode {number} ditunda: {why}.")
                     continue
 
             links = extract_links_from_episode(episode_url)
             if not links:
-                print(
+                emit(
                     "[!] Link unduhan tidak ditemukan. Episode masuk "
                     "antrean gagal."
                 )
@@ -6561,7 +6801,7 @@ def check_subscriptions(auto=False):
             )
 
             if not sukses:
-                print(
+                emit(
                     "[!] Semua mirror gagal. Episode masuk antrean gagal."
                 )
                 queue_failed(
@@ -6591,12 +6831,12 @@ def check_subscriptions(auto=False):
             )
             sub["last_episode"] = number
             save_subscriptions(subscriptions)
-            print(f"[✓] Episode {number} selesai; progres langganan diperbarui.")
+            emit(f"[✓] Episode {number} selesai; progres langganan diperbarui.")
 
         if _DOWNLOAD_CANCELLED:
             break
 
-    print(
+    emit(
         f"\n[i] Pemeriksaan update selesai: {total_done} berhasil, "
         f"{total_failed} masuk antrean gagal."
     )
@@ -7347,7 +7587,7 @@ def cleanup_partial_files(max_age_days=0, interactive=True):
     """Hapus file .part sisa unduhan; bisa dibatasi umur tertentu."""
     if not os.path.isdir(DOWNLOAD_DIR):
         if interactive:
-            print("[i] Folder unduhan belum ada.")
+            emit("[i] Folder unduhan belum ada.")
         return 0
 
     try:
@@ -7379,26 +7619,26 @@ def cleanup_partial_files(max_age_days=0, interactive=True):
                 if max_age_days
                 else ""
             )
-            print(f"[i] Tidak ada file sementara (.part){label}.")
+            emit(f"[i] Tidak ada file sementara (.part){label}.")
         return 0
 
-    if interactive:
+    if interactive and not ANDROID:
         label = (
             f" lebih lama dari {max_age_days} hari" if max_age_days else ""
         )
-        print(
+        emit(
             f"\n[+] {len(partials)} file sementara{label} "
             f"({format_size(total_size)}):"
         )
         for path, size in partials[:20]:
             relative = os.path.relpath(path, DOWNLOAD_DIR)
-            print(f"  - {relative} ({format_size(size)})")
+            emit(f"  - {relative} ({format_size(size)})")
         if len(partials) > 20:
-            print(f"  ... dan {len(partials) - 20} file lainnya")
+            emit(f"  ... dan {len(partials) - 20} file lainnya")
 
         jawab = input("Hapus file-file itu? (y/N): ").strip().lower()
         if jawab not in ("y", "ya", "yes"):
-            print("[i] Dibatalkan.")
+            emit("[i] Dibatalkan.")
             return 0
 
     removed = 0
@@ -7409,8 +7649,8 @@ def cleanup_partial_files(max_age_days=0, interactive=True):
             remove_parallel_state(path + PARALLEL_STATE_SUFFIX)
         except OSError as err:
             if interactive:
-                print(f"[!] Gagal menghapus {os.path.basename(path)}: {err}")
-    print(f"[✓] {removed} file sementara dihapus.")
+                emit(f"[!] Gagal menghapus {os.path.basename(path)}: {err}")
+    emit(f"[✓] {removed} file sementara dihapus.")
     if removed:
         log_event("CLEANUP", f"Hapus {removed} file .part")
     return removed

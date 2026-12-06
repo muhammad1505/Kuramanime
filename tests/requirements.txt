@@ -1,0 +1,4 @@
+requests>=2.28
+beautifulsoup4>=4.11
+cryptography>=41
+tqdm>=4.60
