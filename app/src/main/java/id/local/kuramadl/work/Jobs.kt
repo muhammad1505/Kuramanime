@@ -1,0 +1,55 @@
+package id.local.kuramadl.work
+
+import android.content.Context
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import java.util.concurrent.TimeUnit
+
+/**
+ * Penjadwal pekerjaan. Nama unik menggantikan lock file `fcntl` di CLI:
+ * satu unduhan dan satu pemeriksaan langganan pada satu waktu.
+ */
+object Jobs {
+
+    const val DOWNLOAD = "download-episodes"
+    const val WATCH = "watch-subscriptions"
+
+    private val networkOnly = Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.CONNECTED)
+        .build()
+
+    fun enqueueDownload(context: Context, requestJson: String) {
+        val request = OneTimeWorkRequestBuilder<DownloadWorker>()
+            .setInputData(workDataOf(DownloadWorker.KEY_REQUEST to requestJson))
+            .setConstraints(networkOnly)
+            .addTag(DOWNLOAD)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            DOWNLOAD,
+            ExistingWorkPolicy.REPLACE,
+            request,
+        )
+    }
+
+    /** Pengganti `--watch`: pemeriksaan berkala, minimal 15 menit. */
+    fun scheduleWatch(context: Context) {
+        val request = PeriodicWorkRequestBuilder<WatchWorker>(15, TimeUnit.MINUTES)
+            .setConstraints(networkOnly)
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            WATCH,
+            ExistingPeriodicWorkPolicy.KEEP,
+            request,
+        )
+    }
+
+    fun cancelDownload(context: Context) {
+        WorkManager.getInstance(context).cancelUniqueWork(DOWNLOAD)
+    }
+}

@@ -16,6 +16,7 @@ menerima tiga jenis kejadian:
 Tidak ada fungsi di sini yang menulis ke stdout atau menunggu input().
 """
 
+import contextlib
 import json
 import threading
 import traceback
@@ -172,3 +173,94 @@ def stop():
 def clear_stop():
     core.clear_stop()
     return _to_json({"ok": True, "data": "stop cleared"})
+
+
+class _StdoutBridge:
+    '''Menyalurkan print() dari orkestrasi engine ke log aplikasi.'''
+
+    def __init__(self, sink):
+        self._sink = sink
+        self._buffer = ''
+
+    def write(self, text):
+        self._buffer += text
+        while '\n' in self._buffer:
+            line, self._buffer = self._buffer.split('\n', 1)
+            if line.strip():
+                self._sink(line.rstrip())
+        return len(text)
+
+    def flush(self):
+        if self._buffer.strip():
+            self._sink(self._buffer.rstrip())
+        self._buffer = ''
+
+    def isatty(self):
+        return False
+
+
+_JOB_LOCK = threading.Lock()
+
+
+def run_download(request_json):
+    '''Unduh daftar episode (blocking; dipanggil worker Android).'''
+    if not _JOB_LOCK.acquire(blocking=False):
+        return _to_json({"ok": False, "error": 'Pekerjaan lain masih berjalan.'})
+    try:
+        def work():
+            request = json.loads(request_json or '{}')
+            selected = []
+            for index, item in enumerate(request.get('episodes') or [], start=1):
+                item = item or {}
+                url = str(item.get('url') or '').strip()
+                if not url:
+                    continue
+                try:
+                    number = int(item.get('episode') or index)
+                except (TypeError, ValueError):
+                    number = index
+                selected.append((number, url))
+            if not selected:
+                raise ValueError('Tidak ada episode yang dipilih.')
+
+            core.clear_stop()
+            # print() di orkestrasi engine ikut jadi baris log aplikasi.
+            with contextlib.redirect_stdout(_StdoutBridge(_log)):
+                done, failed = core.download_episodes(
+                    selected,
+                    anime_title=str(request.get('title') or ''),
+                    quality_pref=request.get('quality') or None,
+                    source_pref=request.get('source') or None,
+                    ask_folder=False,
+                    skip_existing=bool(request.get('skip_existing', True)),
+                    base_dir=core.DOWNLOAD_DIR,
+                )
+            return {
+                'done': done,
+                'failed': failed,
+                'cancelled': bool(getattr(core, '_DOWNLOAD_CANCELLED', False)),
+                'reason': core.download_failure_reason(''),
+            }
+
+        return _guard(work)
+    finally:
+        _JOB_LOCK.release()
+
+
+def watch_subscriptions():
+    '''Pengganti `--watch`: cek langganan lalu unduh episode baru.'''
+    if not _JOB_LOCK.acquire(blocking=False):
+        return _to_json({"ok": False, "error": 'Pekerjaan lain masih berjalan.'})
+    try:
+        def work():
+            core.clear_stop()
+            with contextlib.redirect_stdout(_StdoutBridge(_log)):
+                core.check_subscriptions(auto=True)
+            return {
+                'cancelled': bool(getattr(core, '_DOWNLOAD_CANCELLED', False)),
+                'reason': core.download_failure_reason(''),
+            }
+
+        return _guard(work)
+    finally:
+        _JOB_LOCK.release()

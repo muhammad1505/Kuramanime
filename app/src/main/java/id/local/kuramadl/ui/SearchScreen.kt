@@ -1,5 +1,6 @@
 package id.local.kuramadl.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -15,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -23,11 +26,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import id.local.kuramadl.engine.EngineBridge
 import id.local.kuramadl.storage.StorageCoordinator
+import id.local.kuramadl.work.Jobs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,7 +59,10 @@ fun SearchScreen(bridge: EngineBridge, storage: StorageCoordinator) {
     var statusText by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var detail by remember { mutableStateOf<AnimeDetail?>(null) }
+    var detailLoading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     fun runSearch() {
         val text = query.trim()
@@ -121,7 +129,24 @@ fun SearchScreen(bridge: EngineBridge, storage: StorageCoordinator) {
 
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(items, key = { it.url }) { item ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                detailLoading = true
+                                error = null
+                                scope.launch {
+                                    val json = withContext(Dispatchers.IO) {
+                                        bridge.animeInfo(item.url)
+                                    }
+                                    detailLoading = false
+                                    parseAnime(json).fold(
+                                        onSuccess = { detail = it },
+                                        onFailure = { error = it.message },
+                                    )
+                                }
+                            },
+                    ) {
                         Column(Modifier.padding(12.dp)) {
                             Text(
                                 text = item.title,
@@ -139,8 +164,85 @@ fun SearchScreen(bridge: EngineBridge, storage: StorageCoordinator) {
                     }
                 }
             }
+
+            if (detailLoading) {
+                Text(
+                    "Mengambil daftar episode…",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            detail?.let { info ->
+                AlertDialog(
+                    onDismissRequest = { detail = null },
+                    title = { Text(info.title.ifBlank { "Anime" }) },
+                    text = {
+                        Text(
+                            if (info.episodes.isEmpty()) {
+                                "Tidak ada episode yang terbaca."
+                            } else {
+                                "${info.episodes.size} episode siap diunduh."
+                            }
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = info.episodes.isNotEmpty(),
+                            onClick = {
+                                Jobs.enqueueDownload(context, info.toRequestJson())
+                                detail = null
+                                statusText = "Unduhan berjalan di latar belakang."
+                            },
+                        ) { Text("Unduh semua") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { detail = null }) { Text("Batal") }
+                    },
+                )
+            }
         }
     }
+}
+
+private data class AnimeDetail(
+    val title: String,
+    val episodes: List<Pair<Int, String>>,
+) {
+    fun toRequestJson(): String = JSONObject().apply {
+        put("title", title)
+        put("skip_existing", true)
+        put(
+            "episodes",
+            JSONArray().apply {
+                episodes.forEach { (number, url) ->
+                    put(
+                        JSONObject().apply {
+                            put("episode", number)
+                            put("url", url)
+                        }
+                    )
+                }
+            },
+        )
+    }.toString()
+}
+
+private fun parseAnime(json: String): Result<AnimeDetail> = runCatching {
+    val root = JSONObject(json)
+    if (!root.optBoolean("ok")) {
+        throw IllegalStateException(
+            root.optString("error").ifBlank { "Info anime gagal diambil." }
+        )
+    }
+    val data = root.getJSONObject("data")
+    val episodes = data.optJSONArray("episodes") ?: JSONArray()
+    AnimeDetail(
+        title = data.optString("title"),
+        episodes = (0 until episodes.length()).map { index ->
+            val item = episodes.getJSONObject(index)
+            item.optInt("episode") to item.optString("url")
+        },
+    )
 }
 
 private fun parseSearch(json: String): Result<List<SearchItem>> = runCatching {

@@ -5,6 +5,7 @@ import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Satu-satunya pintu masuk ke mesin Python.
@@ -23,11 +24,25 @@ class EngineBridge private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val lock = Any()
 
-    /** Penerima kejadian (log, progres, notifikasi) dalam bentuk JSON. */
-    @Volatile
-    var listener: ((String) -> Unit)? = null
+    /**
+     * Penerima kejadian (log, progres, notifikasi, file) dalam bentuk JSON.
+     * Bisa lebih dari satu: activity dan worker berjalan bersamaan.
+     */
+    private val listeners = CopyOnWriteArrayList<(String) -> Unit>()
 
-    private val callback = Callback { payload -> listener?.invoke(payload) }
+    fun addListener(listener: (String) -> Unit) {
+        listeners.addIfAbsent(listener)
+    }
+
+    fun removeListener(listener: (String) -> Unit) {
+        listeners.remove(listener)
+    }
+
+    private val callback = Callback { payload ->
+        for (listener in listeners) {
+            runCatching { listener(payload) }
+        }
+    }
 
     private val api: PyObject by lazy {
         if (!Python.isStarted()) {
@@ -58,6 +73,12 @@ class EngineBridge private constructor(context: Context) {
     fun episodeLinks(url: String): String = call("episode_links", url)
 
     fun logs(since: Int = 0): String = call("logs", since)
+
+    /** Tahap 4: satu pekerjaan unduhan (blocking, jalankan di thread IO). */
+    fun runDownload(requestJson: String): String = call("run_download", requestJson)
+
+    /** Tahap 4: pengganti `--watch`, dipanggil WatchWorker. */
+    fun watchSubscriptions(): String = call("watch_subscriptions")
 
     fun stop(): String = call("stop")
 

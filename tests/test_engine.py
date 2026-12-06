@@ -524,6 +524,61 @@ class ApiTest(unittest.TestCase):
         self.assertTrue(any("halo dari engine" in e["message"] for e in logs))
 
 
+    def test_run_download_relays_counts_and_prints(self):
+        """Job unduhan Android: pilihan episode, hasil, dan print() jadi log."""
+        callback = _Callback()
+        self.api.configure(self.dir, self.out, callback)
+        calls = {}
+
+        def fake_download(selected, **kwargs):
+            calls["selected"] = selected
+            calls["kwargs"] = kwargs
+            print("[i] baris orkestrasi")
+            return 2, 1
+
+        original = self.api.core.download_episodes
+        self.api.core.download_episodes = fake_download
+        try:
+            payload = json.loads(
+                self.api.run_download(
+                    json.dumps(
+                        {
+                            "title": "Naruto",
+                            "episodes": [
+                                {"episode": 1, "url": "https://x/ep/1"},
+                                {"episode": 2, "url": "https://x/ep/2"},
+                            ],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            )
+        finally:
+            self.api.core.download_episodes = original
+
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["data"]["done"], 2)
+        self.assertEqual(payload["data"]["failed"], 1)
+        self.assertEqual(
+            calls["selected"],
+            [(1, "https://x/ep/1"), (2, "https://x/ep/2")],
+        )
+        self.assertFalse(calls["kwargs"]["ask_folder"])
+        self.assertTrue(calls["kwargs"]["skip_existing"])
+        self.assertEqual(calls["kwargs"]["anime_title"], "Naruto")
+
+        logs = [e["message"] for e in callback.events if e.get("type") == "log"]
+        self.assertTrue(
+            any("baris orkestrasi" in line for line in logs), logs
+        )
+
+    def test_run_download_rejects_empty_selection(self):
+        self.api.configure(self.dir, self.out)
+        payload = json.loads(self.api.run_download(json.dumps({"episodes": []})))
+        self.assertFalse(payload["ok"])
+        self.assertIn("episode", payload["error"].lower())
+
+
 class BridgeTest(unittest.TestCase):
     """Kontrak yang dipakai aplikasi Android: callback, path, tanpa prompt."""
 
