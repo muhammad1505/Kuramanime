@@ -5,4 +5,12 @@ tests/__pycache__/
 .toolchain/
 .toolchain-setup.sh
 .toolchain-setup.log
+.gradle/
+build/
+app/build/
 local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
