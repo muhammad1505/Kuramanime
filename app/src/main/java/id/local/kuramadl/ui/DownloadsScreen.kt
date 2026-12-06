@@ -1,26 +1,35 @@
 package id.local.kuramadl.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import id.local.kuramadl.R
 import id.local.kuramadl.download.DownloadCenter
 import id.local.kuramadl.storage.StorageCoordinator
 
@@ -44,37 +53,71 @@ fun DownloadsScreen(
     ) {
         StorageRow(storage)
 
-        Text(
-            "File diunduh ke folder privat aplikasi. Jika folder tujuan " +
-                "dipilih, salinannya dikirim ke sana setelah selesai.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
         if (snapshot.state == DownloadCenter.State.IDLE) {
-            EmptyText(
-                "Belum ada unduhan. Cari anime di tab Cari, atau tempel URL " +
-                    "episode/link langsung di sana."
+            EmptyState(
+                icon = R.drawable.ic_download_24,
+                title = "Belum ada unduhan",
+                body = "Cari anime di tab Cari, atau tempel URL episode/link " +
+                    "langsung. File diunduh ke folder privat aplikasi, lalu " +
+                    "disalin ke folder tujuan.",
+                action = {
+                    Button(onClick = onGoSearch) { Text("Cari anime") }
+                },
             )
-            Button(onClick = onGoSearch) { Text("Cari anime") }
             return@Column
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Column(
                 modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                Text(
-                    snapshot.title.ifBlank { "Unduhan" },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    stateLabel(snapshot.state),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ) {
+                        Box(
+                            modifier = Modifier.size(40.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_download_24),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            snapshot.title.ifBlank { "Unduhan" },
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            stateLabel(snapshot.state),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    StatusPill(
+                        stateLabel(snapshot.state),
+                        tone = stateTone(snapshot.state),
+                    )
+                }
 
                 val progress = snapshot.percent
                 if (snapshot.state == DownloadCenter.State.RUNNING ||
@@ -207,7 +250,23 @@ fun DownloadsScreen(
                 }
             }
         }
+
+        Text(
+            "File diunduh ke folder privat aplikasi. Jika folder tujuan " +
+                "dipilih, salinannya dikirim ke sana setelah selesai.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
+}
+
+private fun stateTone(state: DownloadCenter.State): PillTone = when (state) {
+    DownloadCenter.State.COMPLETED -> PillTone.SUCCESS
+    DownloadCenter.State.FAILED -> PillTone.ERROR
+    DownloadCenter.State.QUEUED,
+    DownloadCenter.State.RUNNING,
+    DownloadCenter.State.PAUSED -> PillTone.ACCENT
+    else -> PillTone.NEUTRAL
 }
 
 private fun stateLabel(state: DownloadCenter.State): String = when (state) {

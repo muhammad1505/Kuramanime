@@ -8,7 +8,8 @@
 Aplikasi Android untuk memakai mesin `kurama-dl.py` v3.0 tanpa terminal.
 Hanya untuk sideload dan pemakaian pribadi, bukan untuk Google Play.
 
-- UI: Kotlin + Jetpack Compose, Material 3, bahasa Indonesia, tema terang/gelap.
+- UI: Kotlin + Jetpack Compose, Material 3, bahasa Indonesia, tema terang/gelap,
+  ikon launcher adaptif, dan tampilan yang ringkas.
 - Mesin: Python 3.11 lewat Chaquopy. Logika unduh/resolver tetap di Python.
 - `minSdk 26`, `compileSdk`/`targetSdk 35`, `applicationId id.local.kuramadl`.
 - ABI: `arm64-v8a` dan `x86_64` (emulator).
@@ -16,6 +17,8 @@ Hanya untuk sideload dan pemakaian pribadi, bukan untuk Google Play.
 ## Fitur
 
 - Pencarian anime, detail anime, daftar episode, dan pilihan mirror.
+- Penemuan domain otomatis: redirector resmi dicoba lebih dulu, lalu halaman
+  tautan resmi, dan pemindaian domain versi sebagai cadangan terakhir.
 - Unduhan paralel dengan resume `.part`/`.state`, pembatalan, batas kecepatan,
   dan fallback ke single-stream.
 - Penanganan MEGA (maksimal 6 koneksi, minta link baru saat 403, pesan kuota 509)
@@ -92,7 +95,7 @@ Tanda tangani APK dengan `apksigner` dari Build-Tools 35.0.0:
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
   --ks "$HOME/kurama-release.jks" \
   --ks-key-alias kurama \
-  --out "kurama-dl-1.0.apk" \
+  --out "kurama-dl-1.0.1.apk" \
   app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
@@ -100,7 +103,7 @@ Verifikasi tanda tangan:
 
 ```bash
 "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs \
-  kurama-dl-1.0.apk
+  kurama-dl-1.0.1.apk
 ```
 
 Simpan keystore dan kata sandinya baik-baik. Update aplikasi harus memakai
@@ -118,7 +121,7 @@ dan keystore tidak pernah masuk repo.
 Lewat ADB:
 
 ```bash
-adb install -r kurama-dl-1.0.apk
+adb install -r kurama-dl-1.0.1.apk
 ```
 
 Atau salin APK ke perangkat, buka file APK, dan izinkan pemasangan dari sumber
@@ -139,19 +142,28 @@ server yang mengabaikan `Range`, respons 503, MEGA 403 yang meminta link baru,
 respons 509, callback progres, kontrak JSON API, pengaturan/token, backup/restore,
 serta CLI `--version` dan `--help`.
 
+## Catatan rilis 1.0.1
+
+- Pencarian tidak lagi bergantung pada satu domain: redirector resmi dicoba
+  lebih dulu, lalu halaman tautan resmi, dan pemindaian domain versi.
+- Ikon launcher adaptif baru dan tampilan layar yang lebih ringkas: kartu,
+  label status, serta navigasi bawah yang konsisten.
+- Versi `versionCode` dinaikkan agar update bisa dipasang di atas versi 1.0.
+
 ## Status verifikasi
 
 | Bagian | Status |
 | --- | --- |
-| Engine Python (28 tes) | Sudah diuji, lulus di lokal dan CI |
+| Engine Python (30 tes) | Sudah diuji, lulus di lokal dan CI |
 | CLI Termux (`kurama-dl.py`) | Sudah diuji `--version`/`--help` |
 | API pengaturan, token, backup/restore | Sudah diuji, termasuk simulasi restart proses |
+| Penemuan domain situs | Sudah dicoba lokal dengan jaringan nyata; fallback diuji tanpa jaringan nyata |
 | Kompilasi Kotlin/Compose | Sudah diuji lewat CI GitHub Actions, lulus |
 | Build APK debug/release unsigned | Sudah diuji lewat CI, lulus |
 | Tanda tangan APK | Sudah diuji di CI; sertifikat SHA-256 `1B:12:08:8F:CE:02:1E:BC:0C:ED:B7:20:F9:1B:D1:86:ED:AA:BF:08:C1:A1:A1:DE:DA:AF:1A:73:B4:F4:BC:C2`; pemasangan belum diuji |
 | Runtime Chaquopy dan wheel `cryptography` | **Belum diuji di perangkat** |
 | UI, SAF, WorkManager, notifikasi | **Belum diuji di perangkat** |
-| Resolver situs nyata dan MEGA nyata | **Belum diuji**; hanya tiruan lokal |
+| Resolver mirror dan MEGA nyata | **Belum diuji**; hanya tiruan lokal |
 
 Ukuran artefak dari build CI (dapat berbeda beberapa KB antar-build):
 

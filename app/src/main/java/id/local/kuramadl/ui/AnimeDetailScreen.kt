@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -14,9 +15,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -34,10 +38,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import id.local.kuramadl.R
 import id.local.kuramadl.download.DownloadCenter
 import id.local.kuramadl.engine.AnimeInfo
 import id.local.kuramadl.engine.EngineBridge
@@ -127,7 +133,12 @@ fun AnimeDetailScreen(
                     )
                 },
                 navigationIcon = {
-                    TextButton(onClick = onBack) { Text("Kembali") }
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_arrow_back_24),
+                            contentDescription = "Kembali",
+                        )
+                    }
                 },
             )
         },
@@ -153,10 +164,25 @@ fun AnimeDetailScreen(
                 info != null -> {
                     val anime = info!!
                     val downloadedCount = anime.episodes.count { episodeDownloaded(it) }
-                    Text(
-                        "${anime.episodes.size} episode · $downloadedCount sudah diunduh",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        StatusPill(
+                            "${anime.episodes.size} episode",
+                            tone = PillTone.ACCENT,
+                        )
+                        StatusPill(
+                            "$downloadedCount terunduh",
+                            tone = if (downloadedCount > 0) {
+                                PillTone.SUCCESS
+                            } else {
+                                PillTone.NEUTRAL
+                            },
+                        )
+                        Spacer(Modifier.weight(1f))
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
                             onClick = {
@@ -182,7 +208,12 @@ fun AnimeDetailScreen(
                     }
 
                     if (anime.episodes.isEmpty()) {
-                        EmptyText("Tidak ada episode yang terbaca dari halaman ini.")
+                        EmptyState(
+                            icon = R.drawable.ic_play_24,
+                            title = "Episode belum tersedia",
+                            body = "Halaman anime ini belum memuat daftar episode. " +
+                                "Coba muat ulang beberapa saat lagi.",
+                        )
                     } else {
                         LazyColumn(
                             modifier = Modifier.weight(1f),
@@ -191,6 +222,9 @@ fun AnimeDetailScreen(
                             items(anime.episodes, key = { it.number }) { episode ->
                                 val isDownloaded = episodeDownloaded(episode)
                                 Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable { toggle(episode.number) },
@@ -205,18 +239,17 @@ fun AnimeDetailScreen(
                                             checked = selected.contains(episode.number),
                                             onCheckedChange = { toggle(episode.number) },
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                "Episode ${episode.number}",
-                                                fontWeight = FontWeight.Medium,
+                                        Text(
+                                            "Episode ${episode.number}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (isDownloaded) {
+                                            StatusPill(
+                                                "Sudah ada",
+                                                tone = PillTone.SUCCESS,
                                             )
-                                            if (isDownloaded) {
-                                                Text(
-                                                    "Sudah ada di riwayat",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                )
-                                            }
                                         }
                                     }
                                 }

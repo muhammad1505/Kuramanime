@@ -3,6 +3,7 @@ package id.local.kuramadl.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -12,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -25,11 +27,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import id.local.kuramadl.R
 import id.local.kuramadl.engine.EngineBridge
 import id.local.kuramadl.engine.EngineModels
 import id.local.kuramadl.engine.EngineOptions
@@ -98,7 +101,11 @@ fun SubscriptionsScreen(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Button(
                 enabled = !checking && !adding,
                 onClick = {
@@ -115,24 +122,37 @@ fun SubscriptionsScreen(
             ) {
                 Text(if (checking) "Memeriksa…" else "Cek sekarang")
             }
+            Spacer(Modifier.weight(1f))
             TextButton(onClick = { reload += 1 }) { Text("Muat ulang") }
         }
-        Text(
-            "Pemeriksaan otomatis berjalan tiap 15 menit lewat WorkManager. " +
-                "Mode notify hanya memberi notifikasi; mode off melewati anime.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StatusPill(
+                text = "${items.size} langganan",
+                tone = if (items.isEmpty()) PillTone.NEUTRAL else PillTone.ACCENT,
+            )
+            Text(
+                "Cek otomatis tiap 15 menit. Mode notify hanya memberi " +
+                    "notifikasi; mode off melewati anime.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+        }
 
         if (checking) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 CircularProgressIndicator()
                 Text("Proses bisa memakan waktu…")
             }
         }
-        error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error)
-        }
+        error?.let { NoticeBanner(it, isError = true) }
         if (status.isNotBlank()) {
             Text(status, style = MaterialTheme.typography.bodySmall)
         }
@@ -140,26 +160,53 @@ fun SubscriptionsScreen(
         if (loading) {
             CircularProgressIndicator()
         } else if (items.isEmpty()) {
-            EmptyText("Belum ada langganan. Tambah dari URL anime atau dari detail anime.")
+            EmptyState(
+                icon = R.drawable.ic_star_24,
+                title = "Belum ada langganan",
+                body = "Tambahkan dari URL anime di tab Cari atau dari halaman " +
+                    "detail anime. Episode baru akan dicek otomatis.",
+            )
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(items, key = { it.key }) { item ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    item.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                StatusPill(
+                                    modeLabel(item.mode),
+                                    tone = when (item.mode) {
+                                        "auto" -> PillTone.SUCCESS
+                                        "notify" -> PillTone.ACCENT
+                                        else -> PillTone.NEUTRAL
+                                    },
+                                )
+                            }
                             Text(
-                                item.title,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "${modeLabel(item.mode)} · ${item.quality} · ${item.source}",
+                                listOf(item.quality, item.source)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" · ")
+                                    .ifBlank { "Kualitas dan sumber bawaan" },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )

@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import id.local.kuramadl.R
 import id.local.kuramadl.engine.EngineBridge
 import id.local.kuramadl.engine.EngineModels
 import id.local.kuramadl.engine.HistoryEntry
@@ -161,28 +163,43 @@ private fun HistoryTab(bridge: EngineBridge, modifier: Modifier = Modifier) {
             ) {
                 Text("Ekspor JSON")
             }
-            Text(
+            StatusPill(
                 "${filtered.size}/${items.size} entri",
-                style = MaterialTheme.typography.labelMedium,
+                tone = PillTone.ACCENT,
             )
         }
 
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        error?.let { NoticeBanner(it, isError = true) }
         if (status.isNotBlank()) {
             Text(status, style = MaterialTheme.typography.bodySmall)
         }
 
         when {
             loading -> CircularProgressIndicator()
-            filtered.isEmpty() -> EmptyText(
-                if (items.isEmpty()) "Belum ada riwayat unduhan." else "Tidak ada yang cocok."
+            filtered.isEmpty() -> EmptyState(
+                icon = R.drawable.ic_history_24,
+                title = if (items.isEmpty()) {
+                    "Belum ada riwayat"
+                } else {
+                    "Tidak ada yang cocok"
+                },
+                body = if (items.isEmpty()) {
+                    "Riwayat unduhan yang selesai akan tercatat di sini."
+                } else {
+                    "Coba kata kunci judul atau URL yang lain."
+                },
             )
             else -> LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(filtered, key = { it.key }) { item ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -328,7 +345,7 @@ private fun LogTab(bridge: EngineBridge, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.labelMedium,
         )
 
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        error?.let { NoticeBanner(it, isError = true) }
         if (status.isNotBlank()) {
             Text(status, style = MaterialTheme.typography.bodySmall)
         }

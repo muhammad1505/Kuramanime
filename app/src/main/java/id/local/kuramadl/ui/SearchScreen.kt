@@ -14,13 +14,21 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,11 +38,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import id.local.kuramadl.R
 import id.local.kuramadl.download.DownloadCenter
 import id.local.kuramadl.engine.EngineBridge
 import id.local.kuramadl.engine.EngineModels
@@ -72,7 +83,6 @@ fun SearchScreen(
     var episodeUrl by remember { mutableStateOf<String?>(null) }
     var directUrl by remember { mutableStateOf<String?>(null) }
 
-    val isUrl = query.trim().startsWith("http://") || query.trim().startsWith("https://")
     val filtered = results.filter { item ->
         val typeOk = typeFilter == "Semua" ||
             item.type.equals(typeFilter, ignoreCase = true)
@@ -134,111 +144,167 @@ fun SearchScreen(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text("Cari anime atau tempel URL") },
-            singleLine = true,
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = { openInput() },
-                enabled = !loading && query.isNotBlank(),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    when {
-                        loading -> "Mencari…"
-                        isUrl -> "Buka URL"
-                        else -> "Cari"
-                    }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Cari anime atau tempel URL") },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                    leadingIcon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_search_24),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { openInput() },
+                            enabled = !loading && query.isNotBlank(),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_search_24),
+                                contentDescription = "Cari",
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { openInput() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FilterRow(
+                    label = "Tipe",
+                    options = typeFilters,
+                    selected = typeFilter,
+                    onSelect = { typeFilter = it },
+                )
+                FilterRow(
+                    label = "Status",
+                    options = statusFilters,
+                    selected = statusFilter,
+                    onSelect = { statusFilter = it },
                 )
             }
-            if (query.isNotBlank() && !loading) {
-                TextButton(onClick = {
-                    query = ""
-                    results = emptyList()
-                    statusText = ""
-                    error = null
-                }) {
-                    Text("Bersihkan")
-                }
-            }
         }
 
-        FilterRow(
-            label = "Tipe",
-            options = typeFilters,
-            selected = typeFilter,
-            onSelect = { typeFilter = it },
-        )
-        FilterRow(
-            label = "Status",
-            options = statusFilters,
-            selected = statusFilter,
-            onSelect = { statusFilter = it },
-        )
+        error?.let { NoticeBanner(it, isError = true) }
 
         if (loading) {
-            CircularProgressIndicator()
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
-        error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error)
-        }
-        if (statusText.isNotEmpty()) {
-            Text(
-                statusText + if (results.isNotEmpty()) {
-                    " · ${filtered.size} tampil"
-                } else {
-                    ""
-                },
-                style = MaterialTheme.typography.labelLarge,
-            )
+
+        if (statusText.isNotEmpty() || (query.isNotBlank() && !loading)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = statusText + if (results.isNotEmpty()) {
+                        " · ${filtered.size} tampil"
+                    } else {
+                        ""
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.weight(1f))
+                if (query.isNotBlank() && !loading) {
+                    TextButton(onClick = {
+                        query = ""
+                        results = emptyList()
+                        statusText = ""
+                        error = null
+                    }) {
+                        Text("Bersihkan")
+                    }
+                }
+            }
         }
 
         if (filtered.isEmpty()) {
-            EmptyText(
-                if (results.isEmpty()) {
-                    "Hasil pencarian muncul di sini. URL anime membuka detail " +
-                        "episode; URL episode/link langsung bisa diunduh."
+            EmptyState(
+                icon = R.drawable.ic_search_24,
+                title = if (results.isEmpty()) "Mulai dari sini" else "Tidak cocok",
+                body = if (results.isEmpty()) {
+                    "Cari judul anime, atau tempel URL anime/episode. URL " +
+                        "anime membuka detail; URL episode bisa langsung diunduh."
                 } else {
-                    "Tidak ada hasil yang cocok dengan filter."
-                }
+                    "Tidak ada hasil yang cocok dengan filter tipe atau status."
+                },
+                modifier = Modifier.weight(1f),
             )
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 items(filtered, key = { it.url }) { item ->
                     Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onOpenAnime(item.url) },
                     ) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(
-                                text = item.title,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (item.meta.isNotEmpty()) {
+                                    Text(
+                                        text = item.meta,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (item.type.isNotBlank() || item.status.isNotBlank()) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (item.type.isNotBlank()) {
+                                            StatusPill(item.type, PillTone.ACCENT)
+                                        }
+                                        if (item.status.isNotBlank()) {
+                                            val tone =
+                                                if (item.status.contains("ongoing", true)) {
+                                                    PillTone.SUCCESS
+                                                } else {
+                                                    PillTone.NEUTRAL
+                                                }
+                                            StatusPill(item.status, tone)
+                                        }
+                                    }
+                                }
+                            }
+                            Icon(
+                                painter = painterResource(R.drawable.ic_chevron_right_24),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.size(18.dp),
                             )
-                            if (item.meta.isNotEmpty()) {
-                                Text(
-                                    text = item.meta,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            val tags = listOf(item.type, item.status)
-                                .filter { it.isNotBlank() }
-                                .joinToString(" · ")
-                            if (tags.isNotEmpty()) {
-                                Text(
-                                    text = tags,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
                         }
                     }
                 }
@@ -289,12 +355,8 @@ private fun FilterRow(
     selected: String,
     onSelect: (String) -> Unit,
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(top = 10.dp),
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        FieldLabel(label)
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),

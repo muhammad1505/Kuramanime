@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Telinga luar -->
+    <path
+        android:fillColor="#FFF4E6"
+        android:pathData="M25,47 L30,21 L49,37 Z" />
+    <path
+        android:fillColor="#FFF4E6"
+        android:pathData="M83,47 L78,21 L59,37 Z" />
+    <!-- Kepala -->
+    <path
+        android:fillColor="#FFF4E6"
+        android:pathData="M27,42 L54,33 L81,42 L76,63 L54,85 L32,63 Z" />
+    <!-- Telinga dalam -->
+    <path
+        android:fillColor="#E2673C"
+        android:pathData="M32,41 L34,28 L44,38 Z" />
+    <path
+        android:fillColor="#E2673C"
+        android:pathData="M76,41 L74,28 L64,38 Z" />
+    <!-- Tanda dahi -->
+    <path
+        android:fillColor="#E2673C"
+        android:pathData="M54,38 L58,44 L54,49 L50,44 Z" />
+    <!-- Mata -->
+    <path
+        android:fillColor="#231A17"
+        android:pathData="M40,51 L48,54 L42,59 Z" />
+    <path
+        android:fillColor="#231A17"
+        android:pathData="M68,51 L60,54 L66,59 Z" />
+    <!-- Hidung -->
+    <path
+        android:fillColor="#231A17"
+        android:pathData="M51,66 L57,66 L54,70 Z" />
+</vector>
