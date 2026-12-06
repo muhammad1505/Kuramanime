@@ -51,6 +51,9 @@ untuk membungkus `kurama-dl.py` (v3.0) menjadi APK pemakaian pribadi.
 - Buang ketergantungan Termux/desktop (`termux-notification`, `notify-send`, `xdg-open`,
   `openssl` CLI). Notifikasi memakai notifikasi Android; dekripsi MEGA hanya lewat library.
 - `kurama-dl.py` harus tetap jalan di Termux; uji CLI lama harus tetap lulus.
+- Lokasi kode (Tahap 2): mesin di `app/src/main/python/engine/kurama_dl.py`, jembatan JSON
+  di `app/src/main/python/engine/api.py`. `kurama-dl.py` di akar repo hanya launcher tipis
+  yang memanggil `engine.kurama_dl.cli_main()` — jangan menaruh logika di sana.
 - HTTPS saja; cleartext hanya untuk uji lokal lewat network security config debug.
 
 ## Cara kerja (bertahap)

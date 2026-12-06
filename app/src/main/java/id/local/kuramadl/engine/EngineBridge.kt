@@ -1,0 +1,78 @@
+package id.local.kuramadl.engine
+
+import android.content.Context
+import com.chaquo.python.PyObject
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import java.io.File
+
+/**
+ * Satu-satunya pintu masuk ke mesin Python.
+ *
+ * Semua pemanggilan diserialkan karena mesin menyimpan state global
+ * (SETTINGS, folder, stop event). Pemanggil wajib berada di thread latar
+ * (Dispatchers.IO) karena pemanggilan pertama menyalakan interpreter.
+ */
+class EngineBridge private constructor(context: Context) {
+
+    /** Objek ini yang dipanggil Python lewat callAttr("onEvent", json). */
+    class Callback(private val sink: (String) -> Unit) {
+        fun onEvent(json: String) = sink(json)
+    }
+
+    private val appContext = context.applicationContext
+    private val lock = Any()
+
+    /** Penerima kejadian (log, progres, notifikasi) dalam bentuk JSON. */
+    @Volatile
+    var listener: ((String) -> Unit)? = null
+
+    private val callback = Callback { payload -> listener?.invoke(payload) }
+
+    private val api: PyObject by lazy {
+        if (!Python.isStarted()) {
+            Python.start(AndroidPlatform(appContext))
+        }
+        val module = Python.getInstance().getModule("engine.api")
+        module.callAttr(
+            "configure",
+            configDir().absolutePath,
+            workDir().absolutePath,
+            PyObject.fromJava(callback),
+        )
+        module
+    }
+
+    /** Data langganan/riwayat/antrean (JSON), ikut aturan allowBackup=false. */
+    fun configDir(): File = File(appContext.filesDir, "engine").apply { mkdirs() }
+
+    /** Folder kerja unduhan; hasil akhir dipindah ke SAF pada Tahap 3. */
+    fun workDir(): File = File(appContext.filesDir, "downloads").apply { mkdirs() }
+
+    fun version(): String = call("version")
+
+    fun search(query: String, page: Int = 1): String = call("search", query, page)
+
+    fun animeInfo(url: String): String = call("anime_info", url)
+
+    fun episodeLinks(url: String): String = call("episode_links", url)
+
+    fun logs(since: Int = 0): String = call("logs", since)
+
+    fun stop(): String = call("stop")
+
+    fun clearStop(): String = call("clear_stop")
+
+    private fun call(name: String, vararg args: Any?): String =
+        synchronized(lock) { api.callAttr(name, *args).toString() }
+
+    companion object {
+        @Volatile
+        private var shared: EngineBridge? = null
+
+        fun get(context: Context): EngineBridge =
+            shared ?: synchronized(this) {
+                shared ?: EngineBridge(context.applicationContext).also { shared = it }
+            }
+    }
+}

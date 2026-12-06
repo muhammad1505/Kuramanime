@@ -2,3 +2,7 @@
 __pycache__/
 *.pyc
 tests/__pycache__/
+.toolchain/
+.toolchain-setup.sh
+.toolchain-setup.log
+local.properties

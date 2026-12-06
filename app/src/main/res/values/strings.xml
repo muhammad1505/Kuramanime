@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kurama DL</string>
+    <string name="search_hint">Cari anime atau tempel URL</string>
+    <string name="search_action">Cari</string>
+    <string name="search_empty">Belum ada hasil. Coba kata kunci lain.</string>
+    <string name="search_loading">Mencari…</string>
+    <string name="engine_preparing">Menyiapkan mesin Python…</string>
+</resources>

@@ -29,7 +29,9 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCRIPT = os.path.join(ROOT, "kurama-dl.py")
+PY_ROOT = os.path.join(ROOT, "app", "src", "main", "python")
+ENGINE_PATH = os.path.join(PY_ROOT, "engine", "kurama_dl.py")
+LAUNCHER = os.path.join(ROOT, "kurama-dl.py")
 
 ENGINE = None
 TMP_ROOT = None
@@ -205,13 +207,12 @@ def setUpModule():
     TMP_ROOT = tempfile.mkdtemp(prefix="kurama-test-")
     os.environ["KURAMA_DL_CONFIG"] = TMP_ROOT
 
+    if PY_ROOT not in sys.path:
+        sys.path.insert(0, PY_ROOT)
     if ENGINE is None:
-        spec = importlib.util.spec_from_file_location(
-            "kurama_engine", SCRIPT
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        ENGINE = module
+        # Impor sebagai paket supaya engine.api memakai modul yang sama
+        # (state global tidak terduplikasi).
+        ENGINE = importlib.import_module("engine.kurama_dl")
 
     _Handler.seen = []
     _Handler.flaky_left = 1
@@ -420,6 +421,91 @@ class EngineTest(unittest.TestCase):
         self.assertIn("Kuota", self.mod.download_failure_reason())
 
 
+class _FakeResults(list):
+    page = 2
+    has_next = True
+
+
+class _Callback:
+    """Tiruan objek Java yang dipanggil engine lewat callAttr()."""
+
+    def __init__(self):
+        self.events = []
+
+    def callAttr(self, name, payload):
+        self.events.append(json.loads(payload))
+
+
+class ApiTest(unittest.TestCase):
+    """Kontrak JSON yang dipakai Kotlin (app/src/main/python/engine/api.py)."""
+
+    PATH_NAMES = (
+        "CONFIG_DIR", "CONFIG_FILE", "SUBSCRIPTION_FILE", "HISTORY_FILE",
+        "FAILED_FILE", "LOCK_FILE", "LOG_DIR", "LOG_FILE", "BACKUP_DIR",
+        "DOWNLOAD_DIR", "FULL_BACKUP_FILES",
+    )
+    FLAG_NAMES = ("ANDROID", "NON_INTERACTIVE")
+
+    def setUp(self):
+        self.mod = ENGINE
+        self.saved = {name: getattr(self.mod, name) for name in self.PATH_NAMES}
+        self.saved_flags = {name: getattr(self.mod, name) for name in self.FLAG_NAMES}
+        self.saved_settings = dict(self.mod.SETTINGS)
+        self.api = importlib.import_module("engine.api")
+        self.dir = tempfile.mkdtemp(dir=TMP_ROOT)
+        self.out = tempfile.mkdtemp(dir=TMP_ROOT)
+
+    def tearDown(self):
+        self.mod._EMITTER = None
+        self.mod._PROGRESS = None
+        self.mod._NOTIFIER = None
+        self.mod.clear_stop()
+        for name, value in self.saved.items():
+            setattr(self.mod, name, value)
+        for name, value in self.saved_flags.items():
+            setattr(self.mod, name, value)
+        self.mod.SETTINGS.clear()
+        self.mod.SETTINGS.update(self.saved_settings)
+        self.api._CALLBACK = None
+
+    def test_configure_and_version(self):
+        payload = json.loads(self.api.configure(self.dir, self.out))
+        self.assertTrue(payload["ok"])
+        info = json.loads(self.api.version())["data"]
+        self.assertEqual(info["config_dir"], os.path.abspath(self.dir))
+        self.assertTrue(info["android"])
+        self.assertEqual(info["version"], "3.0")
+
+    def test_errors_come_back_as_json_not_exceptions(self):
+        self.api.configure(self.dir, self.out)
+        payload = json.loads(self.api.anime_info(""))
+        self.assertFalse(payload["ok"])
+        self.assertIn("error", payload)
+
+    def test_search_shape_and_callback_plumbing(self):
+        callback = _Callback()
+        self.api.configure(self.dir, self.out, callback)
+
+        original = self.api.core.search_anime
+        self.api.core.search_anime = lambda query, page=1: _FakeResults(
+            [{"title": "Naruto", "url": "https://x/anime/1"}]
+        )
+        try:
+            payload = json.loads(self.api.search("naruto"))
+        finally:
+            self.api.core.search_anime = original
+
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["data"]["page"], 2)
+        self.assertTrue(payload["data"]["has_next"])
+        self.assertEqual(payload["data"]["results"][0]["title"], "Naruto")
+
+        # engine.emit() harus sampai ke callback sebagai {"type": "log"}.
+        self.api.core.emit("halo dari engine")
+        logs = [e for e in callback.events if e.get("type") == "log"]
+        self.assertTrue(any("halo dari engine" in e["message"] for e in logs))
+
+
 class BridgeTest(unittest.TestCase):
     """Kontrak yang dipakai aplikasi Android: callback, path, tanpa prompt."""
 
@@ -531,7 +617,7 @@ class CliTest(unittest.TestCase):
         env = dict(os.environ)
         env["KURAMA_DL_CONFIG"] = TMP_ROOT
         return subprocess.run(
-            [sys.executable, SCRIPT, *args],
+            [sys.executable, LAUNCHER, *args],
             capture_output=True, text=True, timeout=120, env=env,
         )
 
@@ -544,6 +630,17 @@ class CliTest(unittest.TestCase):
         result = self._run("--help")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--url", result.stdout)
+
+    def test_engine_runs_directly(self):
+        """Berkas engine juga masih bisa dijalankan langsung."""
+        env = dict(os.environ)
+        env["KURAMA_DL_CONFIG"] = TMP_ROOT
+        result = subprocess.run(
+            [sys.executable, ENGINE_PATH, "--version"],
+            capture_output=True, text=True, timeout=120, env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("3.0", result.stdout)
 
     def test_settings_json_roundtrip(self):
         """Format config tetap JSON datar yang bisa diimpor aplikasi."""
