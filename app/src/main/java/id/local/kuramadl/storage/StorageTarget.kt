@@ -37,7 +37,7 @@ sealed class StorageTarget {
     }
 
     class Saf(
-        context: Context,
+        private val context: Context,
         private val treeUri: Uri,
     ) : StorageTarget() {
 
@@ -47,7 +47,7 @@ sealed class StorageTarget {
             get() = treeUri.toString()
 
         private fun folder(segments: List<String>, create: Boolean): DocumentFile? {
-            var current = DocumentFile.fromTreeUri(resolver, treeUri) ?: return null
+            var current = DocumentFile.fromTreeUri(context, treeUri) ?: return null
             for (segment in segments) {
                 val found = current.findFile(segment)
                 current = when {
