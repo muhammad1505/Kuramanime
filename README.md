@@ -153,11 +153,11 @@ serta CLI `--version` dan `--help`.
 | UI, SAF, WorkManager, notifikasi | **Belum diuji di perangkat** |
 | Resolver situs nyata dan MEGA nyata | **Belum diuji**; hanya tiruan lokal |
 
-Ukuran artefak dari build CI terakhir:
+Ukuran artefak dari build CI (dapat berbeda beberapa KB antar-build):
 
-- `app-debug.apk`: 51.054.053 byte (sekitar 48,7 MiB).
-- `app-release-unsigned.apk`: 47.778.094 byte (sekitar 45,6 MiB).
-- `app-release-signed.apk`: 47.806.413 byte (sekitar 45,6 MiB).
+- `app-debug.apk`: sekitar 48,7 MiB.
+- `app-release-unsigned.apk`: sekitar 45,6 MiB.
+- `app-release-signed.apk`: sekitar 45,6 MiB.
 
 Jangan menganggap APK siap dibagikan sebelum dipasang dan diuji di perangkat.
 
