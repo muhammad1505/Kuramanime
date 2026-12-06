@@ -1,6 +1,9 @@
 # Kurama DL
 
-[![Build](https://github.com/muhammad1505/Kuramanime/actions/workflows/build.yml/badge.svg)](https://github.com/muhammad1505/Kuramanime/actions/workflows/build.yml)
+[![Build][badge]][ci]
+
+[badge]: https://github.com/muhammad1505/Kuramanime/actions/workflows/build.yml/badge.svg
+[ci]: https://github.com/muhammad1505/Kuramanime/actions/workflows/build.yml
 
 Aplikasi Android untuk memakai mesin `kurama-dl.py` v3.0 tanpa terminal.
 Hanya untuk sideload dan pemakaian pribadi, bukan untuk Google Play.
@@ -145,7 +148,7 @@ serta CLI `--version` dan `--help`.
 | API pengaturan, token, backup/restore | Sudah diuji, termasuk simulasi restart proses |
 | Kompilasi Kotlin/Compose | Sudah diuji lewat CI GitHub Actions, lulus |
 | Build APK debug/release unsigned | Sudah diuji lewat CI, lulus |
-| Tanda tangan dan pemasangan APK | **Belum diuji** (butuh keystore pribadi) |
+| Tanda tangan APK | Sudah diuji di CI; sertifikat SHA-256 `1B:12:08:8F:CE:02:1E:BC:0C:ED:B7:20:F9:1B:D1:86:ED:AA:BF:08:C1:A1:A1:DE:DA:AF:1A:73:B4:F4:BC:C2`; pemasangan belum diuji |
 | Runtime Chaquopy dan wheel `cryptography` | **Belum diuji di perangkat** |
 | UI, SAF, WorkManager, notifikasi | **Belum diuji di perangkat** |
 | Resolver situs nyata dan MEGA nyata | **Belum diuji**; hanya tiruan lokal |
@@ -154,9 +157,9 @@ Ukuran artefak dari build CI terakhir:
 
 - `app-debug.apk`: 51.054.053 byte (sekitar 48,7 MiB).
 - `app-release-unsigned.apk`: 47.778.094 byte (sekitar 45,6 MiB).
+- `app-release-signed.apk`: 47.806.413 byte (sekitar 45,6 MiB).
 
-Jangan menganggap APK siap dibagikan sebelum tanda tangan dan uji perangkat
-benar-benar dijalankan.
+Jangan menganggap APK siap dibagikan sebelum dipasang dan diuji di perangkat.
 
 ## Batasan saat ini
 
