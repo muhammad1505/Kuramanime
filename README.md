@@ -35,7 +35,12 @@ Hanya untuk sideload dan pemakaian pribadi, bukan untuk Google Play.
   ubah pengaturan bawaan. Hanya Chat ID pemilik yang dilayani; token tidak
   pernah ditampilkan kembali.
 - WorkManager tiap 15 menit, foreground service `dataSync`, dan notifikasi Android.
-- Penyimpanan privat aplikasi atau folder pilihan pengguna lewat SAF.
+- Penyimpanan default `Download/KuramaDL/<judul anime>` lewat MediaStore
+  (Android 10+). Android 8–9 memakai folder yang sama setelah pengguna
+  menekan Default dan menyetujui dialog izin penyimpanan; tanpa izin, file
+  tetap di folder privat aplikasi. Folder lain bisa dipilih manual lewat SAF.
+  Tidak ada `MANAGE_EXTERNAL_STORAGE`, dan izin tidak pernah diminta otomatis
+  saat aplikasi dibuka.
 - Log aktivitas lengkap: keluaran engine, alasan mirror gagal, error worker
   Android, dan traceback; bisa difilter dan diekspor.
 - Pengaturan lengkap, token Telegram/webhook yang tidak ditampilkan kembali,
@@ -201,7 +206,8 @@ preferensi kualitas `MKV`/`MP4`, ekstraksi cover, perintah bot Telegram, serta C
 | Publikasi GitHub Release | Job tag `v*` ditambahkan; belum dijalankan sampai rilis 1.0.2 |
 | Bot Telegram nyata (getUpdates/kirim pesan) | **Belum diuji**; butuh token dan chat nyata |
 | Runtime Chaquopy dan wheel `cryptography` | **Belum diuji di perangkat** |
-| UI, SAF, WorkManager, notifikasi | **Belum diuji di perangkat** |
+| UI, WorkManager, notifikasi | **Belum diuji di perangkat** |
+| Penyimpanan `Download/KuramaDL`, izin manual Android 8–9, SAF | Dikompilasi lewat CI; **belum diuji di perangkat** |
 | Resolver mirror dan MEGA nyata | **Belum diuji**; hanya tiruan lokal |
 
 Ukuran artefak 1.0.1 sebagai pembanding (masih memuat `x86_64`):

@@ -42,18 +42,24 @@ object FileMover {
             ?: throw IllegalStateException("Tujuan tidak bisa dibuka: ${target.describe}")
 
         var total = 0L
-        source.inputStream().use { input ->
-            output.use { out ->
-                val buffer = ByteArray(BUFFER)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read <= 0) break
-                    out.write(buffer, 0, read)
-                    total += read
+        return try {
+            source.inputStream().use { input ->
+                output.stream.use { out ->
+                    val buffer = ByteArray(BUFFER)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        total += read
+                    }
+                    out.flush()
                 }
-                out.flush()
             }
+            output.commit()
+            total
+        } catch (error: Throwable) {
+            runCatching { output.abort() }
+            throw error
         }
-        return total
     }
 }

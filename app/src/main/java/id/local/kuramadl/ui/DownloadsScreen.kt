@@ -429,8 +429,8 @@ fun DownloadsScreen(
 
         item {
             Text(
-                "File diunduh ke folder privat aplikasi. Jika folder tujuan " +
-                    "dipilih, salinannya dikirim ke sana setelah selesai. " +
+                "File diunduh dulu ke folder privat aplikasi, lalu disalin ke " +
+                    "Download/KuramaDL atau folder pilihan setelah selesai. " +
                     "Menghapus riwayat tidak menghapus file video.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

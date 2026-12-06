@@ -1,6 +1,11 @@
 package id.local.kuramadl.storage
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,21 +43,50 @@ class StorageCoordinator private constructor(context: Context) {
     }
 
     private fun deliver(source: File) {
-        // Mode privat: berkas sudah berada di tempat yang benar.
-        val uri = prefs.treeUri ?: return
         if (!source.isFile) return
 
         runCatching {
-            val target = StorageTarget.Saf(appContext, uri)
+            val target = resolveTarget() ?: return
             val segments = relativeSegments(source)
             val name = FileMover.uniqueName(source.name) { candidate ->
                 target.exists(segments, candidate)
             }
             val copied = FileMover.copy(source, target, segments, name)
-            _status.value = "Tersimpan: $name (${copied / 1024} KB)"
+            _status.value = "Tersimpan di ${prefs.label}: $name " +
+                "(${copied / 1024} KB)"
         }.onFailure { error ->
             _status.value = "Gagal menyimpan ${source.name}: ${error.message}"
         }
+    }
+
+    /**
+     * Tujuan aktif. Pada Android 8-9, penulisan ke Download publik baru
+     * dicoba setelah pengguna memberi izin lewat dialog sistem. Jika izin
+     * belum ada, berkas tetap di folder privat dan pengguna diberi tahu.
+     */
+    private fun resolveTarget(): StorageTarget? {
+        prefs.treeUri?.let { uri ->
+            return StorageTarget.Saf(appContext, uri)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return StorageTarget.PublicMediaStore(appContext)
+        }
+
+        val granted = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            _status.value = "Izin penyimpanan belum diberikan. Tekan " +
+                "\"Default\" di Pengaturan atau layar Unduhan, lalu izinkan."
+            return null
+        }
+
+        val downloads = Environment.getExternalStoragePublicDirectory(
+            Environment.DIRECTORY_DOWNLOADS
+        )
+        return StorageTarget.PublicLegacy(File(downloads, "KuramaDL"))
     }
 
     /** Pertahankan struktur subfolder (mis. nama anime) di folder tujuan. */
