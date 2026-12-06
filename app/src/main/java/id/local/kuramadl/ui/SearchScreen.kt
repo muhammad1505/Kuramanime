@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import id.local.kuramadl.engine.EngineBridge
+import id.local.kuramadl.storage.StorageCoordinator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,7 +48,7 @@ data class SearchItem(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SearchScreen(bridge: EngineBridge) {
+fun SearchScreen(bridge: EngineBridge, storage: StorageCoordinator) {
     var query by remember { mutableStateOf("") }
     var items by remember { mutableStateOf<List<SearchItem>>(emptyList()) }
     var statusText by remember { mutableStateOf("") }
@@ -92,6 +93,8 @@ fun SearchScreen(bridge: EngineBridge) {
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            StorageRow(storage)
+
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },

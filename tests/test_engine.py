@@ -310,6 +310,24 @@ class EngineTest(unittest.TestCase):
             os.path.exists(part), False, ".part harus hilang setelah sukses"
         )
 
+    def test_file_sink_called_once_after_success(self):
+        """Hook penyimpanan Android menerima file yang sudah final."""
+        seen = []
+        self.mod.configure_runtime(file_sink=seen.append)
+        try:
+            ok = self._download("/full", "sink.mkv")
+        finally:
+            self.mod._FILE_SINK = None
+
+        self.assertTrue(ok)
+        self.assertEqual(len(seen), 1, f"harus sekali, dapat {seen}")
+        payload = seen[0]
+        self.assertEqual(payload["name"], "sink.mkv")
+        self.assertEqual(payload["size"], len(_Handler.payload))
+        self.assertTrue(os.path.isabs(payload["path"]))
+        self.assertTrue(payload["path"].endswith("sink.mkv"))
+        self.assertFalse(os.path.exists(payload["path"] + ".part"))
+
     def test_cancel_is_fast(self):
         """Pembatalan lewat stop event berhenti cepat dan menyimpan .part."""
         self.assertTrue(

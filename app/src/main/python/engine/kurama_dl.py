@@ -126,6 +126,9 @@ ANDROID = False
 _EMITTER = None
 _PROGRESS = None
 _NOTIFIER = None
+# Dipanggil setelah satu file benar-benar selesai (dipakai app Android
+# untuk menyalin hasilnya ke folder pilihan pengguna lewat SAF).
+_FILE_SINK = None
 _STOP = threading.Event()
 _PROGRESS_MIN_INTERVAL = 0.4
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -251,6 +254,7 @@ def configure_runtime(
     progress=None,
     notifier=None,
     android=False,
+    file_sink=None,
 ):
     """Siapkan mesin untuk dipakai tanpa terminal.
 
@@ -258,7 +262,7 @@ def configure_runtime(
     diturunkan ulang di sini supaya jembatan tidak bergantung pada urutan
     environment variable.
     """
-    global ANDROID, _EMITTER, _PROGRESS, _NOTIFIER, NON_INTERACTIVE
+    global ANDROID, _EMITTER, _PROGRESS, _NOTIFIER, _FILE_SINK, NON_INTERACTIVE
     global CONFIG_DIR, CONFIG_FILE, HISTORY_FILE, FAILED_FILE, LOCK_FILE
     global LOG_DIR, LOG_FILE, BACKUP_DIR, SUBSCRIPTION_FILE, DOWNLOAD_DIR
     global FULL_BACKUP_FILES
@@ -272,6 +276,8 @@ def configure_runtime(
         _PROGRESS = progress
     if notifier is not None:
         _NOTIFIER = notifier
+    if file_sink is not None:
+        _FILE_SINK = file_sink
 
     if config_dir:
         CONFIG_DIR = os.path.abspath(config_dir)
@@ -4632,6 +4638,7 @@ def download_file(url, folder, custom_name=None, referer=None):
                 f"Sukses: {filepath} "
                 f"({format_size(os.path.getsize(filepath))})",
             )
+            _announce_file_ready(filepath)
             if SETTINGS.get("notify_downloads"):
                 notify(
                     "Download selesai",
@@ -4644,6 +4651,28 @@ def download_file(url, folder, custom_name=None, referer=None):
                 notify("Download gagal", url)
 
     return completed
+
+
+def _announce_file_ready(filepath):
+    """Beri tahu jembatan bahwa satu file siap dipindah ke penyimpanan.
+
+    Hanya informasi: file tetap milik engine (dipakai riwayat/antrean),
+    jadi penghapusan sumber diputuskan oleh pemanggil.
+    """
+    if _FILE_SINK is None:
+        return
+    try:
+        _FILE_SINK(
+            {
+                "path": os.path.abspath(filepath),
+                "name": os.path.basename(filepath),
+                "folder": os.path.dirname(os.path.abspath(filepath)),
+                "size": os.path.getsize(filepath),
+            }
+        )
+    except Exception as error:
+        # Penyimpanan tujuan bermasalah tidak boleh membatalkan unduhan.
+        emit(f"[!] Gagal meneruskan file ke penyimpanan: {error}")
 
 
 def prompt_folder_and_name(anime_title=None):

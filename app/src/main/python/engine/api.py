@@ -62,6 +62,11 @@ def _notify(title, message):
     _send({"type": "notification", "title": str(title), "message": str(message)})
 
 
+def _file_ready(payload):
+    """Satu file selesai ditulis; Kotlin yang memindahkannya ke SAF."""
+    _send(dict(payload, type="file"))
+
+
 def _guard(work):
     try:
         return _to_json({"ok": True, "data": work()})
@@ -86,6 +91,7 @@ def configure(config_dir, download_dir, callback=None):
         progress=_progress,
         notifier=_notify,
         android=True,
+        file_sink=_file_ready,
     )
     _CONFIG["config_dir"] = info["config_dir"]
     _CONFIG["download_dir"] = info["download_dir"]
