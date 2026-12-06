@@ -1,0 +1,266 @@
+package id.local.kuramadl.engine
+
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Bentuk data yang dikirim engine.api ke layar Compose. */
+
+data class SearchItem(
+    val title: String,
+    val url: String,
+    val meta: String,
+    val type: String,
+    val status: String,
+)
+
+data class EpisodeEntry(
+    val number: Int,
+    val url: String,
+)
+
+data class AnimeInfo(
+    val animeId: String,
+    val title: String,
+    val url: String,
+    val episodes: List<EpisodeEntry>,
+)
+
+data class MirrorLink(
+    val label: String,
+    val quality: String,
+    val url: String,
+    val info: String,
+)
+
+data class SubscriptionEntry(
+    val key: String,
+    val animeId: String,
+    val title: String,
+    val url: String,
+    val lastEpisode: Int,
+    val latestEpisode: Int,
+    val quality: String,
+    val source: String,
+    val mode: String,
+    val maxEpisodes: Int,
+    val addedAt: String,
+    val lastChecked: String,
+)
+
+data class HistoryEntry(
+    val key: String,
+    val url: String,
+    val title: String,
+    val quality: String,
+    val source: String,
+    val folder: String,
+    val time: String,
+)
+
+data class FailedEntry(
+    val key: String,
+    val url: String,
+    val title: String,
+    val episode: Int,
+    val folder: String,
+    val quality: String,
+    val source: String,
+    val reason: String,
+    val kind: String,
+    val attempts: Int,
+    val time: String,
+)
+
+data class EngineOptions(
+    val qualities: List<String>,
+    val sources: List<String>,
+    val defaultQuality: String,
+    val defaultSource: String,
+    val defaultMode: String,
+    val defaultMaxEpisodes: Int,
+    val threads: Int,
+    val parallel: Boolean,
+)
+
+data class SubscriptionResult(
+    val added: Boolean,
+    val existing: Boolean,
+    val item: SubscriptionEntry?,
+)
+
+object EngineModels {
+
+    fun parseSearch(json: String): Result<List<SearchItem>> = parse(json) { data ->
+        val results = data.optJSONArray("results") ?: JSONArray()
+        (0 until results.length()).map { index ->
+            val item = results.getJSONObject(index)
+            SearchItem(
+                title = item.optString("title"),
+                url = item.optString("url"),
+                meta = item.optString("meta"),
+                type = item.optString("type"),
+                status = item.optString("status"),
+            )
+        }
+    }
+
+    fun parseAnimeInfo(json: String): Result<AnimeInfo> = parse(json) { data ->
+        val episodes = data.optJSONArray("episodes") ?: JSONArray()
+        AnimeInfo(
+            animeId = data.optString("anime_id"),
+            title = data.optString("title"),
+            url = data.optString("url"),
+            episodes = (0 until episodes.length()).map { index ->
+                val item = episodes.getJSONObject(index)
+                EpisodeEntry(
+                    number = item.optInt("episode"),
+                    url = item.optString("url"),
+                )
+            },
+        )
+    }
+
+    fun parseEpisodeLinks(json: String): Result<List<MirrorLink>> = parseList(json) { item ->
+        MirrorLink(
+            label = item.optString("label").ifBlank { "Link" },
+            quality = item.optString("quality"),
+            url = item.optString("url"),
+            info = item.optString("info"),
+        )
+    }
+
+    fun parseSubscriptions(json: String): Result<List<SubscriptionEntry>> =
+        parseItems(json) { item -> subscription(item) }
+
+    fun parseSubscriptionResult(json: String): Result<SubscriptionResult> =
+        parse(json) { data ->
+            SubscriptionResult(
+                added = data.optBoolean("added"),
+                existing = data.optBoolean("existing"),
+                item = data.optJSONObject("item")?.let { entry ->
+                    subscription(entry)
+                },
+            )
+        }
+
+    fun parseRemoved(json: String): Result<Boolean> = parse(json) { data ->
+        data.optBoolean("removed")
+    }
+
+    fun parseHistory(json: String): Result<List<HistoryEntry>> = parseItems(json) { item ->
+        HistoryEntry(
+            key = item.optString("key"),
+            url = item.optString("url"),
+            title = item.optString("title"),
+            quality = item.optString("quality"),
+            source = item.optString("source"),
+            folder = item.optString("folder"),
+            time = item.optString("time"),
+        )
+    }
+
+    fun parseFailed(json: String): Result<List<FailedEntry>> = parseItems(json) { item ->
+        FailedEntry(
+            key = item.optString("key"),
+            url = item.optString("url"),
+            title = item.optString("title"),
+            episode = item.optInt("episode"),
+            folder = item.optString("folder"),
+            quality = item.optString("quality"),
+            source = item.optString("source"),
+            reason = item.optString("reason"),
+            kind = item.optString("kind"),
+            attempts = item.optInt("attempts", 1),
+            time = item.optString("time"),
+        )
+    }
+
+    fun parseOptions(json: String): Result<EngineOptions> = parse(json) { data ->
+        EngineOptions(
+            qualities = stringList(data.optJSONArray("qualities")),
+            sources = stringList(data.optJSONArray("sources")),
+            defaultQuality = data.optString("default_quality"),
+            defaultSource = data.optString("default_source"),
+            defaultMode = data.optString("default_mode").ifBlank { "auto" },
+            defaultMaxEpisodes = data.optInt("default_max_episodes"),
+            threads = data.optInt("threads", 8),
+            parallel = data.optBoolean("parallel", true),
+        )
+    }
+
+    fun parseLogTail(json: String): Result<List<String>> = parse(json) { data ->
+        stringList(data.optJSONArray("lines"))
+    }
+
+    fun parseText(json: String): Result<String> = parse(json) { data ->
+        data.optString("text")
+    }
+
+    fun parseRetry(json: String): Result<Pair<Int, Int>> = parse(json) { data ->
+        data.optInt("success") to data.optInt("failed")
+    }
+
+    /** Kunci riwayat mengikuti engine: path URL tanpa garis miring akhir. */
+    fun historyKey(url: String): String {
+        val path = runCatching { Uri.parse(url).path }.getOrNull().orEmpty()
+        return path.trimEnd('/').lowercase()
+    }
+
+    private fun subscription(item: JSONObject) = SubscriptionEntry(
+        key = item.optString("key"),
+        animeId = item.optString("anime_id"),
+        title = item.optString("title"),
+        url = item.optString("url"),
+        lastEpisode = item.optInt("last_episode"),
+        latestEpisode = item.optInt("latest_episode"),
+        quality = item.optString("quality"),
+        source = item.optString("source"),
+        mode = item.optString("mode").ifBlank { "auto" },
+        maxEpisodes = item.optInt("max_episodes"),
+        addedAt = item.optString("added_at"),
+        lastChecked = item.optString("last_checked"),
+    )
+
+    private fun <T> parseItems(
+        json: String,
+        mapper: (JSONObject) -> T,
+    ): Result<List<T>> = parse(json) { data ->
+        val items = data.optJSONArray("items") ?: JSONArray()
+        (0 until items.length()).map { index ->
+            mapper(items.getJSONObject(index))
+        }
+    }
+
+    private fun <T> parseList(
+        json: String,
+        mapper: (JSONObject) -> T,
+    ): Result<List<T>> = runCatching {
+        val data = envelope(json).getJSONArray("data")
+        (0 until data.length()).map { index ->
+            mapper(data.getJSONObject(index))
+        }
+    }
+
+    private fun <T> parse(
+        json: String,
+        block: (JSONObject) -> T,
+    ): Result<T> = runCatching {
+        block(envelope(json).getJSONObject("data"))
+    }
+
+    private fun envelope(json: String): JSONObject {
+        val root = JSONObject(json)
+        if (!root.optBoolean("ok")) {
+            throw IllegalStateException(
+                root.optString("error").ifBlank { "Permintaan ke engine gagal." },
+            )
+        }
+        return root
+    }
+
+    private fun stringList(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        return (0 until array.length()).map { index -> array.optString(index) }
+    }
+}

@@ -578,6 +578,161 @@ class ApiTest(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertIn("episode", payload["error"].lower())
 
+    def test_direct_download_request(self):
+        """URL langsung memakai download_file, bukan extract_links_from_episode."""
+        self.api.configure(self.dir, self.out)
+        calls = {}
+
+        def fake_download(url, folder, custom_name=None):
+            calls["url"] = url
+            calls["folder"] = folder
+            calls["name"] = custom_name
+            return True
+
+        original = self.api.core.download_file
+        self.api.core.download_file = fake_download
+        try:
+            payload = json.loads(
+                self.api.run_download(
+                    json.dumps(
+                        {
+                            "title": "Uji",
+                            "filename": "langsung.mkv",
+                            "direct": {"url": "https://contoh.test/file.mkv"},
+                        }
+                    )
+                )
+            )
+        finally:
+            self.api.core.download_file = original
+
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["data"]["done"], 1)
+        self.assertEqual(payload["data"]["failed"], 0)
+        self.assertEqual(calls["url"], "https://contoh.test/file.mkv")
+        self.assertEqual(calls["name"], "langsung.mkv")
+        self.assertTrue(calls["folder"].startswith(os.path.abspath(self.out)))
+
+        history = json.loads(self.api.history())["data"]
+        self.assertEqual(history["total"], 1)
+        self.assertEqual(
+            history["items"][0]["url"], "https://contoh.test/file.mkv"
+        )
+
+    def test_direct_download_failure_enters_failed_queue(self):
+        """Link langsung yang gagal bisa dicoba ulang dari layar antrean."""
+        self.api.configure(self.dir, self.out)
+        original = self.api.core.download_file
+        self.api.core.download_file = lambda *args, **kwargs: False
+        try:
+            payload = json.loads(
+                self.api.run_download(
+                    json.dumps(
+                        {
+                            "title": "Uji gagal",
+                            "direct": {"url": "https://contoh.test/gagal.mkv"},
+                        }
+                    )
+                )
+            )
+        finally:
+            self.api.core.download_file = original
+
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["data"]["done"], 0)
+        self.assertEqual(payload["data"]["failed"], 1)
+        failed = json.loads(self.api.failed_queue())["data"]
+        self.assertEqual(failed["total"], 1)
+        self.assertEqual(failed["items"][0]["kind"], "direct")
+        self.assertIn("langsung", failed["items"][0]["reason"].lower())
+
+    def test_subscription_crud_via_api(self):
+        """Tambah/ubah/hapus langganan tanpa input() atau terminal."""
+        self.api.configure(self.dir, self.out)
+        request = {
+            "url": "https://contoh.test/anime/123/contoh",
+            "anime_id": "123",
+            "title": "Contoh",
+            "latest_episode": 12,
+            "last_episode": 10,
+            "quality": "MKV 1080p",
+            "source": "Extra 1",
+            "mode": "notify",
+            "max_episodes": 2,
+        }
+        payload = json.loads(
+            self.api.subscription_add(json.dumps(request))
+        )
+        self.assertTrue(payload["ok"], payload)
+        self.assertTrue(payload["data"]["added"])
+        self.assertEqual(payload["data"]["item"]["mode"], "notify")
+
+        listing = json.loads(self.api.subscriptions())
+        self.assertEqual(listing["data"]["total"], 1)
+        item = listing["data"]["items"][0]
+        self.assertEqual(item["key"], "123")
+        self.assertEqual(item["last_episode"], 10)
+        self.assertEqual(item["quality"], "MKV 1080p")
+
+        updated = json.loads(
+            self.api.subscription_update(
+                json.dumps({"key": "123", "mode": "auto", "max_episodes": 0})
+            )
+        )
+        self.assertTrue(updated["ok"], updated)
+        self.assertEqual(updated["data"]["item"]["mode"], "auto")
+
+        removed = json.loads(self.api.subscription_remove("123"))
+        self.assertTrue(removed["ok"], removed)
+        self.assertTrue(removed["data"]["removed"])
+        listing = json.loads(self.api.subscriptions())
+        self.assertEqual(listing["data"]["total"], 0)
+
+    def test_history_failed_and_options_via_api(self):
+        """Layar riwayat/antrean membaca format JSON lama tanpa mengubahnya."""
+        self.api.configure(self.dir, self.out)
+        self.mod.mark_downloaded(
+            "https://contoh.test/episode/3",
+            title="Contoh",
+            quality="MKV 720p",
+            source="Extra 1",
+            folder="/tmp/contoh",
+        )
+        self.mod.queue_failed(
+            "https://contoh.test/episode/4",
+            title="Contoh",
+            episode=4,
+            reason="Semua mirror gagal",
+        )
+
+        history = json.loads(self.api.history())["data"]
+        self.assertEqual(history["total"], 1)
+        self.assertEqual(history["items"][0]["title"], "Contoh")
+        exported = json.loads(self.api.history_export())["data"]["text"]
+        self.assertIn("downloads", exported)
+
+        failed = json.loads(self.api.failed_queue())["data"]
+        self.assertEqual(failed["total"], 1)
+        self.assertEqual(failed["items"][0]["attempts"], 1)
+        self.assertIn("mirror", failed["items"][0]["reason"].lower())
+
+        options = json.loads(self.api.options())["data"]
+        self.assertIn("MKV 720p", options["qualities"])
+        self.assertIn("Extra 1", options["sources"])
+        self.assertIn("threads", options)
+
+    def test_log_tail_and_export(self):
+        self.api.configure(self.dir, self.out)
+        self.mod.log_event("UJI", "baris log untuk layar")
+        self.mod.flush_log_buffer()
+        tail = json.loads(self.api.log_tail(50))
+        self.assertTrue(tail["ok"], tail)
+        self.assertTrue(
+            any("baris log untuk layar" in line for line in tail["data"]["lines"])
+        )
+        exported = json.loads(self.api.log_export())["data"]
+        self.assertIn("baris log untuk layar", exported["text"])
+
 
 class BridgeTest(unittest.TestCase):
     """Kontrak yang dipakai aplikasi Android: callback, path, tanpa prompt."""

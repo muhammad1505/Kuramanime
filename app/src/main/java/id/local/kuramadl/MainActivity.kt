@@ -16,8 +16,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import id.local.kuramadl.engine.EngineBridge
 import id.local.kuramadl.storage.StorageCoordinator
+import id.local.kuramadl.ui.KuramaRoot
 import id.local.kuramadl.ui.KuramaTheme
-import id.local.kuramadl.ui.SearchScreen
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,15 +25,14 @@ class MainActivity : ComponentActivity() {
         // Interpret Python baru dinyalakan saat pemanggilan pertama
         // (di thread IO), jadi aman dipanggil dari onCreate.
         val bridge = EngineBridge.get(this)
-        // Penyimpanan menerima kejadian {"type":"file"} dari engine dan
-        // menyalinnya ke folder tujuan pilihan pengguna.
+        // Penyimpanan sudah mendengar kejadian {"type":"file"} dari
+        // KuramaApp; di sini hanya untuk akses cepat dari layar.
         val storage = StorageCoordinator.get(this)
-        bridge.addListener(storage::onEvent)
 
         setContent {
             KuramaTheme {
                 NotificationPermission()
-                SearchScreen(bridge, storage)
+                KuramaRoot(bridge, storage)
             }
         }
     }

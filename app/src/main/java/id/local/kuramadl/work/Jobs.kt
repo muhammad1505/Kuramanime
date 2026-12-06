@@ -18,20 +18,42 @@ import java.util.concurrent.TimeUnit
 object Jobs {
 
     const val DOWNLOAD = "download-episodes"
+    const val RETRY = "retry-failed-queue"
     const val WATCH = "watch-subscriptions"
 
     private val networkOnly = Constraints.Builder()
         .setRequiredNetworkType(NetworkType.CONNECTED)
         .build()
 
-    fun enqueueDownload(context: Context, requestJson: String) {
+    fun enqueueDownload(context: Context, requestJson: String, session: Long) {
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
-            .setInputData(workDataOf(DownloadWorker.KEY_REQUEST to requestJson))
+            .setInputData(
+                workDataOf(
+                    DownloadWorker.KEY_REQUEST to requestJson,
+                    DownloadWorker.KEY_SESSION to session,
+                )
+            )
             .setConstraints(networkOnly)
             .addTag(DOWNLOAD)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
             DOWNLOAD,
+            ExistingWorkPolicy.REPLACE,
+            request,
+        )
+    }
+
+    /** Coba ulang semua item antrean gagal (manual, tanpa backoff). */
+    fun enqueueRetry(context: Context) {
+        val request = OneTimeWorkRequestBuilder<DownloadWorker>()
+            .setInputData(
+                workDataOf(DownloadWorker.KEY_MODE to DownloadWorker.MODE_RETRY)
+            )
+            .setConstraints(networkOnly)
+            .addTag(RETRY)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            RETRY,
             ExistingWorkPolicy.REPLACE,
             request,
         )

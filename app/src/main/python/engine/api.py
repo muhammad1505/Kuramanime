@@ -68,6 +68,39 @@ def _file_ready(payload):
     _send(dict(payload, type="file"))
 
 
+def _as_int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def _canonical(value, options, fallback):
+    """Samakan nilai pilihan dengan daftar resmi engine (tanpa input())."""
+    text = str(value or "").strip()
+    for option in options:
+        if option.lower() == text.lower():
+            return option
+    return fallback
+
+
+def _subscription_item(key, sub):
+    return {
+        "key": str(key),
+        "anime_id": str(sub.get("anime_id") or ""),
+        "title": str(sub.get("title") or key),
+        "url": str(sub.get("url") or ""),
+        "last_episode": _as_int(sub.get("last_episode"), 0),
+        "latest_episode": _as_int(sub.get("latest_episode"), 0),
+        "quality": str(sub.get("quality") or ""),
+        "source": str(sub.get("source") or ""),
+        "mode": str(sub.get("mode") or "auto"),
+        "max_episodes": _as_int(sub.get("max_episodes"), 0),
+        "added_at": str(sub.get("added_at") or ""),
+        "last_checked": str(sub.get("last_checked") or ""),
+    }
+
+
 def _guard(work):
     try:
         return _to_json({"ok": True, "data": work()})
@@ -164,6 +197,336 @@ def logs(since=0):
     return _to_json({"ok": True, "data": items})
 
 
+def log_tail(limit=500):
+    """Log aktivitas terakhir dari file (bertahan setelah app ditutup)."""
+    def work():
+        limit_value = max(1, min(2000, _as_int(limit, 500)))
+        try:
+            core.flush_log_buffer()
+        except Exception:
+            pass
+        lines = core.collect_log_lines(include_archives=False)
+        return {
+            "lines": lines[-limit_value:],
+            "total": len(lines),
+        }
+
+    return _guard(work)
+
+
+def log_export():
+    """Teks log lengkap untuk diekspor lewat SAF dari Kotlin."""
+    def work():
+        try:
+            core.flush_log_buffer()
+        except Exception:
+            pass
+        lines = core.collect_log_lines(include_archives=False)
+        return {"text": "\n".join(lines), "lines": len(lines)}
+
+    return _guard(work)
+
+
+def options():
+    """Pilihan kualitas/sumber dan preferensi bawaan untuk layar UI."""
+    def work():
+        settings = core.load_settings()
+        mode = str(settings.get("default_sub_mode") or "auto").lower()
+        if mode not in ("auto", "notify", "off"):
+            mode = "auto"
+        return {
+            "qualities": list(core.SUBSCRIPTION_QUALITIES),
+            "sources": list(core.SUBSCRIPTION_SOURCES),
+            "modes": [
+                {"label": "Auto unduh", "value": "auto"},
+                {"label": "Notifikasi saja", "value": "notify"},
+                {"label": "Nonaktif", "value": "off"},
+            ],
+            "default_quality": _canonical(
+                settings.get("quality"),
+                core.SUBSCRIPTION_QUALITIES,
+                core.DEFAULT_SUB_QUALITY,
+            ),
+            "default_source": _canonical(
+                settings.get("source"),
+                core.SUBSCRIPTION_SOURCES,
+                core.DEFAULT_SUB_SOURCE,
+            ),
+            "default_mode": mode,
+            "default_max_episodes": max(
+                0, _as_int(settings.get("default_sub_max_episodes"), 0)
+            ),
+            "threads": max(0, _as_int(settings.get("threads"), 8)),
+            "parallel": bool(settings.get("parallel")),
+            "site_url": str(settings.get("site_url") or ""),
+        }
+
+    return _guard(work)
+
+
+def subscriptions():
+    """Daftar langganan untuk layar Langganan."""
+    def work():
+        entries = core.load_subscriptions()
+        items = [
+            _subscription_item(key, sub)
+            for key, sub in core.sorted_subscription_items(entries)
+        ]
+        return {"items": items, "total": len(items)}
+
+    return _guard(work)
+
+
+def subscription_add(request_json):
+    """Tambah langganan tanpa input(); info boleh dikirim dari layar detail."""
+    def work():
+        request = json.loads(request_json or "{}")
+        url = str(request.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("URL anime tidak valid.")
+
+        anime_url = core.normalize_anime_url(url) or url
+        anime_id = str(request.get("anime_id") or "").strip()
+        title = str(request.get("title") or "").strip()
+        latest_raw = request.get("latest_episode")
+        latest = None if latest_raw is None else _as_int(latest_raw, 0)
+
+        entries = core.load_subscriptions()
+        key = anime_id
+        if key and key in entries:
+            return {
+                "added": False,
+                "existing": True,
+                "item": _subscription_item(key, entries[key]),
+            }
+
+        info = None
+        if not key or not title or latest is None:
+            info = core.fetch_anime_info(anime_url)
+            if not info or not info.get("episodes"):
+                raise RuntimeError("Daftar episode anime tidak bisa diambil.")
+            anime_id = anime_id or str(info.get("anime_id") or "")
+            title = title or str(info.get("title") or anime_url)
+            latest = latest if latest is not None else info["episodes"][-1][0]
+
+        key = key or anime_id or anime_url
+        if key in entries:
+            return {
+                "added": False,
+                "existing": True,
+                "item": _subscription_item(key, entries[key]),
+            }
+
+        latest = max(0, _as_int(latest, 0))
+        last_value = request.get("last_episode")
+        last_episode = latest if last_value is None else _as_int(
+            last_value, latest
+        )
+        last_episode = max(0, min(last_episode, latest))
+
+        settings = core.load_settings()
+        quality = _canonical(
+            request.get("quality"),
+            core.SUBSCRIPTION_QUALITIES,
+            settings.get("quality") or core.DEFAULT_SUB_QUALITY,
+        )
+        source = _canonical(
+            request.get("source"),
+            core.SUBSCRIPTION_SOURCES,
+            settings.get("source") or core.DEFAULT_SUB_SOURCE,
+        )
+        mode = str(request.get("mode") or settings.get("default_sub_mode")
+                   or "auto").lower()
+        if mode not in ("auto", "notify", "off"):
+            mode = "auto"
+        max_episodes = max(0, _as_int(request.get("max_episodes"), 0))
+
+        sub = {
+            "anime_id": anime_id,
+            "title": title or anime_url,
+            "url": anime_url,
+            "last_episode": last_episode,
+            "latest_episode": latest,
+            "quality": quality,
+            "source": source,
+            "mode": mode,
+            "max_episodes": max_episodes,
+            "added_at": core.now_text(),
+            "last_checked": "",
+        }
+        entries[key] = sub
+        if not core.save_subscriptions(entries):
+            raise RuntimeError("Gagal menyimpan file langganan.")
+        core.log_event(
+            "SUBSCRIPTION",
+            f"Tambah dari aplikasi: {sub['title']} "
+            f"(episode {last_episode}, {quality} via {source})",
+        )
+        return {"added": True, "existing": False, "item": _subscription_item(key, sub)}
+
+    return _guard(work)
+
+
+def subscription_update(request_json):
+    """Ubah mode/batas/kualitas/sumber satu langganan."""
+    def work():
+        request = json.loads(request_json or "{}")
+        key = str(request.get("key") or "").strip()
+        url = str(request.get("url") or "").strip()
+        entries = core.load_subscriptions()
+
+        if key not in entries:
+            key = ""
+            for candidate, sub in entries.items():
+                if url and str(sub.get("url") or "") == url:
+                    key = candidate
+                    break
+        if not key or key not in entries:
+            raise KeyError("Langganan tidak ditemukan.")
+
+        sub = entries[key]
+        if "quality" in request:
+            sub["quality"] = _canonical(
+                request.get("quality"),
+                core.SUBSCRIPTION_QUALITIES,
+                sub.get("quality") or core.DEFAULT_SUB_QUALITY,
+            )
+        if "source" in request:
+            sub["source"] = _canonical(
+                request.get("source"),
+                core.SUBSCRIPTION_SOURCES,
+                sub.get("source") or core.DEFAULT_SUB_SOURCE,
+            )
+        if "mode" in request:
+            mode = str(request.get("mode") or "auto").lower()
+            sub["mode"] = mode if mode in ("auto", "notify", "off") else "auto"
+        if "max_episodes" in request:
+            sub["max_episodes"] = max(
+                0, _as_int(request.get("max_episodes"), 0)
+            )
+        entries[key] = sub
+        if not core.save_subscriptions(entries):
+            raise RuntimeError("Gagal menyimpan file langganan.")
+        core.log_event("SUBSCRIPTION", f"Ubah dari aplikasi: {sub.get('title', key)}")
+        return {"updated": True, "item": _subscription_item(key, sub)}
+
+    return _guard(work)
+
+
+def subscription_remove(key):
+    """Hapus satu langganan berdasarkan key dari daftar."""
+    def work():
+        entries = core.load_subscriptions()
+        target = str(key or "").strip()
+        removed = None
+        if target in entries:
+            removed = entries.pop(target)
+        else:
+            for candidate, sub in list(entries.items()):
+                if str(sub.get("url") or "") == target:
+                    removed = entries.pop(candidate)
+                    break
+        if removed is None:
+            return {"removed": False}
+        if not core.save_subscriptions(entries):
+            raise RuntimeError("Gagal menyimpan file langganan.")
+        core.log_event(
+            "SUBSCRIPTION",
+            f"Hapus dari aplikasi: {removed.get('title', target)}",
+        )
+        return {"removed": True}
+
+    return _guard(work)
+
+
+def history():
+    """Riwayat unduhan, terbaru lebih dulu."""
+    def work():
+        entries = core.load_history()
+        items = []
+        for key, entry in entries.items():
+            if not isinstance(entry, dict):
+                continue
+            items.append({
+                "key": str(key),
+                "url": str(entry.get("url") or ""),
+                "title": str(entry.get("title") or ""),
+                "quality": str(entry.get("quality") or ""),
+                "source": str(entry.get("source") or ""),
+                "folder": str(entry.get("folder") or ""),
+                "time": str(entry.get("time") or ""),
+            })
+        items.sort(key=lambda item: item["time"], reverse=True)
+        return {"items": items, "total": len(items)}
+
+    return _guard(work)
+
+
+def history_export():
+    """JSON riwayat dengan format yang sama seperti backup skrip lama."""
+    def work():
+        entries = core.load_history()
+        text = json.dumps(
+            {"version": 1, "downloads": entries},
+            indent=2,
+            ensure_ascii=False,
+        )
+        return {"text": text, "total": len(entries)}
+
+    return _guard(work)
+
+
+def failed_queue():
+    """Antrean gagal untuk layar Antrean gagal."""
+    def work():
+        entries = core.load_failed_queue()
+        items = []
+        for key, entry in entries.items():
+            if not isinstance(entry, dict):
+                continue
+            items.append({
+                "key": str(key),
+                "url": str(entry.get("url") or ""),
+                "title": str(entry.get("title") or ""),
+                "episode": _as_int(entry.get("episode"), 0),
+                "folder": str(entry.get("folder") or ""),
+                "quality": str(entry.get("quality") or ""),
+                "source": str(entry.get("source") or ""),
+                "reason": str(entry.get("reason") or ""),
+                "kind": str(entry.get("kind") or "episode"),
+                "attempts": _as_int(entry.get("attempts"), 1),
+                "time": str(entry.get("time") or ""),
+            })
+        items.sort(key=lambda item: item["time"])
+        return {"items": items, "total": len(items)}
+
+    return _guard(work)
+
+
+def retry_failed():
+    """Coba ulang semua item antrean (manual selalu mencoba semuanya)."""
+    if not _JOB_LOCK.acquire(blocking=False):
+        return _to_json({"ok": False, "error": "Pekerjaan lain masih berjalan."})
+    try:
+        def work():
+            core.clear_stop()
+            with contextlib.redirect_stdout(_StdoutBridge(_log)):
+                success, failed = core.retry_failed_queue(
+                    auto=False,
+                    respect_backoff=False,
+                )
+            return {
+                "success": int(success),
+                "failed": int(failed),
+                "cancelled": bool(getattr(core, "_DOWNLOAD_CANCELLED", False)),
+                "reason": core.download_failure_reason(""),
+            }
+
+        return _guard(work)
+    finally:
+        _JOB_LOCK.release()
+
+
 def stop():
     """Batalkan unduhan yang sedang berjalan."""
     core.request_stop()
@@ -209,6 +572,69 @@ def run_download(request_json):
     try:
         def work():
             request = json.loads(request_json or '{}')
+            direct = request.get('direct') or {}
+            direct_url = str(
+                request.get('direct_url')
+                or (direct.get('url') if isinstance(direct, dict) else '')
+                or ''
+            ).strip()
+            if direct_url:
+                title = str(request.get('title') or '').strip()
+                custom_name = str(
+                    request.get('filename')
+                    or (direct.get('name') if isinstance(direct, dict) else '')
+                    or ''
+                ).strip() or None
+                quality = request.get('quality') or core.DEFAULT_SUB_QUALITY
+                source = request.get('source') or core.DEFAULT_SUB_SOURCE
+                folder = core.DOWNLOAD_DIR
+                if title:
+                    folder = core.anime_folder(
+                        title,
+                        quality=quality,
+                        source=source,
+                        base_dir=core.DOWNLOAD_DIR,
+                    )
+                core.clear_stop()
+                with contextlib.redirect_stdout(_StdoutBridge(_log)):
+                    success = core.download_file(
+                        direct_url,
+                        folder,
+                        custom_name=custom_name,
+                    )
+                cancelled = bool(
+                    getattr(core, '_DOWNLOAD_CANCELLED', False)
+                )
+                if success:
+                    core.mark_downloaded(
+                        direct_url,
+                        title=title,
+                        quality=str(quality),
+                        source=str(source),
+                        folder=folder,
+                    )
+                elif not cancelled:
+                    core.queue_failed(
+                        direct_url,
+                        title=title,
+                        folder=folder,
+                        quality=str(quality),
+                        source=str(source),
+                        reason=core.download_failure_reason(
+                            'Download langsung gagal'
+                        ),
+                        kind='direct',
+                        custom_name=custom_name,
+                    )
+                return {
+                    'done': 1 if success else 0,
+                    'failed': 0 if success else 1,
+                    'cancelled': cancelled,
+                    'reason': core.download_failure_reason(
+                        'Download langsung gagal'
+                    ),
+                }
+
             selected = []
             for index, item in enumerate(request.get('episodes') or [], start=1):
                 item = item or {}

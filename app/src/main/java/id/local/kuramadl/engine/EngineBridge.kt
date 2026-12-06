@@ -10,8 +10,10 @@ import java.util.concurrent.CopyOnWriteArrayList
 /**
  * Satu-satunya pintu masuk ke mesin Python.
  *
- * Semua pemanggilan diserialkan karena mesin menyimpan state global
- * (SETTINGS, folder, stop event). Pemanggil wajib berada di thread latar
+ * Pemanggilan tidak diserialkan di sisi Kotlin: `stop()` dan pembacaan
+ * riwayat/log harus tetap jalan saat unduhan panjang berlangsung. Pekerjaan
+ * panjang diserialkan di Python oleh `api._JOB_LOCK`; GIL menjaga state
+ * global tetap aman. Pemanggil tetap wajib berada di thread latar
  * (Dispatchers.IO) karena pemanggilan pertama menyalakan interpreter.
  */
 class EngineBridge private constructor(context: Context) {
@@ -22,7 +24,6 @@ class EngineBridge private constructor(context: Context) {
     }
 
     private val appContext = context.applicationContext
-    private val lock = Any()
 
     /**
      * Penerima kejadian (log, progres, notifikasi, file) dalam bentuk JSON.
@@ -74,6 +75,32 @@ class EngineBridge private constructor(context: Context) {
 
     fun logs(since: Int = 0): String = call("logs", since)
 
+    /** Tahap 5: data untuk layar UI. */
+    fun subscriptions(): String = call("subscriptions")
+
+    fun subscriptionAdd(requestJson: String): String =
+        call("subscription_add", requestJson)
+
+    fun subscriptionUpdate(requestJson: String): String =
+        call("subscription_update", requestJson)
+
+    fun subscriptionRemove(key: String): String =
+        call("subscription_remove", key)
+
+    fun history(): String = call("history")
+
+    fun historyExport(): String = call("history_export")
+
+    fun failedQueue(): String = call("failed_queue")
+
+    fun retryFailed(): String = call("retry_failed")
+
+    fun logTail(limit: Int = 500): String = call("log_tail", limit)
+
+    fun logExport(): String = call("log_export")
+
+    fun options(): String = call("options")
+
     /** Tahap 4: satu pekerjaan unduhan (blocking, jalankan di thread IO). */
     fun runDownload(requestJson: String): String = call("run_download", requestJson)
 
@@ -85,7 +112,7 @@ class EngineBridge private constructor(context: Context) {
     fun clearStop(): String = call("clear_stop")
 
     private fun call(name: String, vararg args: Any?): String =
-        synchronized(lock) { api.callAttr(name, *args).toString() }
+        api.callAttr(name, *args).toString()
 
     companion object {
         @Volatile
