@@ -6,6 +6,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,6 +41,7 @@ fun KuramaRoot(
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
     var animeUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
 
     val detailUrl = animeUrl
     if (detailUrl != null) {
@@ -55,9 +57,25 @@ fun KuramaRoot(
         return
     }
 
+    if (settingsOpen) {
+        SettingsScreen(
+            bridge = bridge,
+            storage = storage,
+            onBack = { settingsOpen = false },
+        )
+        return
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text(titles[tab.coerceIn(0, titles.lastIndex)]) })
+            TopAppBar(
+                title = { Text(titles[tab.coerceIn(0, titles.lastIndex)]) },
+                actions = {
+                    TextButton(onClick = { settingsOpen = true }) {
+                        Text("Atur")
+                    }
+                },
+            )
         },
         bottomBar = {
             NavigationBar {

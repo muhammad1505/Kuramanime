@@ -89,6 +89,45 @@ data class SubscriptionResult(
     val item: SubscriptionEntry?,
 )
 
+data class SettingsData(
+    val version: String,
+    val qualities: List<String>,
+    val sources: List<String>,
+    val quality: String,
+    val source: String,
+    val parallel: Boolean,
+    val threads: Int,
+    val historyDays: Int,
+    val siteUrl: String,
+    val minFreeMb: Int,
+    val speedLimitKb: Int,
+    val partMaxAgeDays: Int,
+    val verifyMedia: Boolean,
+    val fileTemplate: String,
+    val folderTemplate: String,
+    val notifyEnabled: Boolean,
+    val notifyDownloads: Boolean,
+    val telegramTokenSet: Boolean,
+    val telegramChat: String,
+    val webhookSet: Boolean,
+    val defaultSubMode: String,
+    val defaultSubMaxEpisodes: Int,
+    val retryMaxAttempts: Int,
+    val retryBackoffMinutes: Int,
+)
+
+data class BackupResult(
+    val path: String,
+    val name: String,
+    val size: Long,
+    val includesSecrets: Boolean,
+)
+
+data class RestoreResult(
+    val restored: Boolean,
+    val settings: SettingsData?,
+)
+
 object EngineModels {
 
     fun parseSearch(json: String): Result<List<SearchItem>> = parse(json) { data ->
@@ -189,6 +228,26 @@ object EngineModels {
         )
     }
 
+    fun parseSettings(json: String): Result<SettingsData> = parse(json) { data ->
+        settings(data)
+    }
+
+    fun parseBackup(json: String): Result<BackupResult> = parse(json) { data ->
+        BackupResult(
+            path = data.optString("path"),
+            name = data.optString("name"),
+            size = data.optLong("size"),
+            includesSecrets = data.optBoolean("includes_secrets"),
+        )
+    }
+
+    fun parseRestore(json: String): Result<RestoreResult> = parse(json) { data ->
+        RestoreResult(
+            restored = data.optBoolean("restored"),
+            settings = data.optJSONObject("settings")?.let { settings(it) },
+        )
+    }
+
     fun parseLogTail(json: String): Result<List<String>> = parse(json) { data ->
         stringList(data.optJSONArray("lines"))
     }
@@ -206,6 +265,33 @@ object EngineModels {
         val path = runCatching { Uri.parse(url).path }.getOrNull().orEmpty()
         return path.trimEnd('/').lowercase()
     }
+
+    private fun settings(item: JSONObject) = SettingsData(
+        version = item.optString("version"),
+        qualities = stringList(item.optJSONArray("qualities")),
+        sources = stringList(item.optJSONArray("sources")),
+        quality = item.optString("quality"),
+        source = item.optString("source"),
+        parallel = item.optBoolean("parallel", true),
+        threads = item.optInt("threads", 8),
+        historyDays = item.optInt("history_days"),
+        siteUrl = item.optString("site_url"),
+        minFreeMb = item.optInt("min_free_mb"),
+        speedLimitKb = item.optInt("speed_limit_kb"),
+        partMaxAgeDays = item.optInt("part_max_age_days"),
+        verifyMedia = item.optBoolean("verify_media"),
+        fileTemplate = item.optString("file_template"),
+        folderTemplate = item.optString("folder_template").ifBlank { "{anime}" },
+        notifyEnabled = item.optBoolean("notify_enabled"),
+        notifyDownloads = item.optBoolean("notify_downloads", true),
+        telegramTokenSet = item.optBoolean("telegram_token_set"),
+        telegramChat = item.optString("telegram_chat"),
+        webhookSet = item.optBoolean("webhook_set"),
+        defaultSubMode = item.optString("default_sub_mode").ifBlank { "auto" },
+        defaultSubMaxEpisodes = item.optInt("default_sub_max_episodes"),
+        retryMaxAttempts = item.optInt("retry_max_attempts"),
+        retryBackoffMinutes = item.optInt("retry_backoff_minutes"),
+    )
 
     private fun subscription(item: JSONObject) = SubscriptionEntry(
         key = item.optString("key"),

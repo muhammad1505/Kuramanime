@@ -463,11 +463,17 @@ class ApiTest(unittest.TestCase):
         "DOWNLOAD_DIR", "FULL_BACKUP_FILES",
     )
     FLAG_NAMES = ("ANDROID", "NON_INTERACTIVE")
+    RUNTIME_NAMES = (
+        "DEFAULT_SUB_QUALITY", "DEFAULT_SUB_SOURCE", "DOWNLOAD_THREADS",
+    )
 
     def setUp(self):
         self.mod = ENGINE
         self.saved = {name: getattr(self.mod, name) for name in self.PATH_NAMES}
         self.saved_flags = {name: getattr(self.mod, name) for name in self.FLAG_NAMES}
+        self.saved_runtime = {
+            name: getattr(self.mod, name) for name in self.RUNTIME_NAMES
+        }
         self.saved_settings = dict(self.mod.SETTINGS)
         self.api = importlib.import_module("engine.api")
         self.dir = tempfile.mkdtemp(dir=TMP_ROOT)
@@ -482,6 +488,8 @@ class ApiTest(unittest.TestCase):
             setattr(self.mod, name, value)
         for name, value in self.saved_flags.items():
             setattr(self.mod, name, value)
+        for name, value in self.saved_runtime.items():
+            setattr(self.mod, name, value)
         self.mod.SETTINGS.clear()
         self.mod.SETTINGS.update(self.saved_settings)
         self.api._CALLBACK = None
@@ -493,6 +501,54 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(info["config_dir"], os.path.abspath(self.dir))
         self.assertTrue(info["android"])
         self.assertEqual(info["version"], "3.0")
+
+    def test_configure_applies_saved_settings_and_maintenance(self):
+        """Pengaturan di disk dipakai sejak awal, termasuk perawatan data."""
+        with open(
+            os.path.join(self.dir, "config.json"), "w", encoding="utf-8"
+        ) as handle:
+            json.dump(
+                {
+                    "quality": "MKV 480p",
+                    "source": "MEGA",
+                    "threads": 2,
+                    "notify_enabled": True,
+                    "history_days": 1,
+                    "part_max_age_days": 1,
+                },
+                handle,
+            )
+        with open(
+            os.path.join(self.dir, "history.json"), "w", encoding="utf-8"
+        ) as handle:
+            json.dump(
+                {
+                    "lama": {
+                        "url": "https://contoh.test/lama",
+                        "title": "Lama",
+                        "time": "2000-01-01 00:00:00",
+                    }
+                },
+                handle,
+            )
+        stale = os.path.join(self.out, "stale.part")
+        with open(stale, "wb") as handle:
+            handle.write(b"x")
+        old = time.time() - 3 * 86400
+        os.utime(stale, (old, old))
+
+        payload = json.loads(self.api.configure(self.dir, self.out))
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(self.mod.SETTINGS["quality"], "MKV 480p")
+        self.assertEqual(self.mod.DEFAULT_SUB_QUALITY, "MKV 480p")
+        self.assertEqual(self.mod.DEFAULT_SUB_SOURCE, "MEGA")
+        self.assertEqual(self.mod.DOWNLOAD_THREADS, 2)
+        self.assertTrue(self.mod.SETTINGS["notify_enabled"])
+        self.assertEqual(
+            self.mod.SETTINGS["download_dir"], os.path.abspath(self.out)
+        )
+        self.assertEqual(self.mod.load_history(), {})
+        self.assertFalse(os.path.exists(stale))
 
     def test_errors_come_back_as_json_not_exceptions(self):
         self.api.configure(self.dir, self.out)
@@ -733,6 +789,132 @@ class ApiTest(unittest.TestCase):
         exported = json.loads(self.api.log_export())["data"]
         self.assertIn("baris log untuk layar", exported["text"])
 
+    def test_settings_roundtrip_and_tokens_masked(self):
+        """Layar Atur menyimpan nilai; token tidak dikirim balik."""
+        self.api.configure(self.dir, self.out)
+        request = {
+            "quality": "MKV 1080p",
+            "source": "Extra 2",
+            "threads": 3,
+            "parallel": False,
+            "site_url": "https://contoh.test/",
+            "notify_enabled": True,
+            "notify_downloads": False,
+            "telegram_token": "RAHASIA-UJI",
+            "telegram_chat": "12345",
+            "webhook": "https://contoh.test/hook",
+            "folder_template": "{anime}/{quality}",
+            "file_template": "{anime} - {episode}",
+            "history_days": 30,
+            "min_free_mb": 500,
+            "speed_limit_kb": 128,
+            "part_max_age_days": 7,
+            "default_sub_mode": "notify",
+            "default_sub_max_episodes": 2,
+            "retry_max_attempts": 9,
+            "retry_backoff_minutes": 15,
+        }
+        self.mod._SITE_BASE_CACHE.update(
+            url="https://lama.test", time=time.time()
+        )
+        saved = json.loads(self.api.settings_save(json.dumps(request)))
+        self.assertTrue(saved["ok"], saved)
+        data = saved["data"]
+        self.assertEqual(data["quality"], "MKV 1080p")
+        self.assertEqual(data["threads"], 3)
+        self.assertEqual(self.mod._SITE_BASE_CACHE["url"], "")
+        self.assertEqual(data["site_url"], "https://contoh.test")
+        self.assertTrue(data["telegram_token_set"])
+        self.assertTrue(data["webhook_set"])
+        self.assertNotIn("RAHASIA-UJI", json.dumps(saved))
+        self.assertEqual(self.mod.DEFAULT_SUB_QUALITY, "MKV 1080p")
+        self.assertEqual(self.mod.DEFAULT_SUB_SOURCE, "Extra 2")
+        self.assertEqual(self.mod.DOWNLOAD_THREADS, 3)
+
+        with open(self.mod.CONFIG_FILE, encoding="utf-8") as handle:
+            stored = json.load(handle)
+        self.assertEqual(stored["notify_telegram_token"], "RAHASIA-UJI")
+
+        # Token kosong berarti "tidak diubah", bukan menghapus.
+        kept = json.loads(
+            self.api.settings_save(json.dumps({"threads": 4}))
+        )
+        self.assertTrue(kept["data"]["telegram_token_set"])
+        with open(self.mod.CONFIG_FILE, encoding="utf-8") as handle:
+            self.assertEqual(
+                json.load(handle)["notify_telegram_token"], "RAHASIA-UJI"
+            )
+
+        cleared = json.loads(
+            self.api.settings_save(
+                json.dumps({"clear_telegram_token": True})
+            )
+        )
+        self.assertFalse(cleared["data"]["telegram_token_set"])
+        with open(self.mod.CONFIG_FILE, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["notify_telegram_token"], "")
+
+        rejected = json.loads(
+            self.api.settings_save(json.dumps({"site_url": "ftp://salah"}))
+        )
+        self.assertFalse(rejected["ok"])
+        rejected = json.loads(
+            self.api.settings_save(json.dumps({"webhook": "ftp://salah"}))
+        )
+        self.assertFalse(rejected["ok"])
+
+    def test_backup_redacts_tokens_and_restore_keeps_local(self):
+        """Backup membuang token; restore menyimpan token lokal."""
+        self.api.configure(self.dir, self.out)
+        self.api.settings_save(
+            json.dumps(
+                {
+                    "quality": "MKV 1080p",
+                    "telegram_token": "RAHASIA-UJI",
+                    "webhook": "https://contoh.test/hook",
+                }
+            )
+        )
+
+        created = json.loads(self.api.backup_create("{}"))
+        self.assertTrue(created["ok"], created)
+        self.assertFalse(created["data"]["includes_secrets"])
+        path = created["data"]["path"]
+        with zipfile.ZipFile(path) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            config = json.loads(archive.read("config.json"))
+        self.assertTrue(manifest["redacted"])
+        self.assertNotIn("notify_telegram_token", config)
+        self.assertNotIn("notify_webhook", config)
+        self.assertIn("config.json", manifest["files"])
+
+        full = json.loads(
+            self.api.backup_create(json.dumps({"include_secrets": True}))
+        )
+        self.assertTrue(full["ok"], full)
+        with zipfile.ZipFile(full["data"]["path"]) as archive:
+            config = json.loads(archive.read("config.json"))
+        self.assertEqual(config["notify_telegram_token"], "RAHASIA-UJI")
+
+        # Ubah pengaturan setelah backup, lalu pulihkan backup lama.
+        self.api.settings_save(json.dumps({"quality": "MKV 480p"}))
+        restored = json.loads(
+            self.api.backup_restore(json.dumps({"path": path}))
+        )
+        self.assertTrue(restored["ok"], restored)
+        self.assertEqual(restored["data"]["settings"]["quality"], "MKV 1080p")
+        with open(self.mod.CONFIG_FILE, encoding="utf-8") as handle:
+            stored = json.load(handle)
+        self.assertEqual(stored["quality"], "MKV 1080p")
+        self.assertEqual(stored["notify_telegram_token"], "RAHASIA-UJI")
+        self.assertEqual(stored["notify_webhook"], "https://contoh.test/hook")
+
+        outside = json.loads(
+            self.api.backup_restore(json.dumps({"path": "/etc/hosts"}))
+        )
+        self.assertFalse(outside["ok"])
+        self.assertIn("folder data", outside["error"])
+
 
 class BridgeTest(unittest.TestCase):
     """Kontrak yang dipakai aplikasi Android: callback, path, tanpa prompt."""
@@ -743,11 +925,17 @@ class BridgeTest(unittest.TestCase):
         "DOWNLOAD_DIR", "FULL_BACKUP_FILES",
     )
     FLAG_NAMES = ("ANDROID", "NON_INTERACTIVE")
+    RUNTIME_NAMES = (
+        "DEFAULT_SUB_QUALITY", "DEFAULT_SUB_SOURCE", "DOWNLOAD_THREADS",
+    )
 
     def setUp(self):
         self.mod = ENGINE
         self.saved = {name: getattr(self.mod, name) for name in self.PATH_NAMES}
         self.saved_flags = {name: getattr(self.mod, name) for name in self.FLAG_NAMES}
+        self.saved_runtime = {
+            name: getattr(self.mod, name) for name in self.RUNTIME_NAMES
+        }
         self.saved_settings = dict(self.mod.SETTINGS)
         self.dir = tempfile.mkdtemp(dir=TMP_ROOT)
         self.out = tempfile.mkdtemp(dir=TMP_ROOT)
@@ -761,6 +949,8 @@ class BridgeTest(unittest.TestCase):
         for name, value in self.saved.items():
             setattr(m, name, value)
         for name, value in self.saved_flags.items():
+            setattr(m, name, value)
+        for name, value in self.saved_runtime.items():
             setattr(m, name, value)
         m.SETTINGS.clear()
         m.SETTINGS.update(self.saved_settings)

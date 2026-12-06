@@ -99,6 +99,18 @@ class EngineBridge private constructor(context: Context) {
 
     fun logExport(): String = call("log_export")
 
+    /** Tahap 6: pengaturan, token (tanpa plaintext), dan backup/restore. */
+    fun settings(): String = call("settings")
+
+    fun saveSettings(requestJson: String): String =
+        call("settings_save", requestJson)
+
+    fun createBackup(requestJson: String = "{}"): String =
+        call("backup_create", requestJson)
+
+    fun restoreBackup(requestJson: String): String =
+        call("backup_restore", requestJson)
+
     fun options(): String = call("options")
 
     /** Tahap 4: satu pekerjaan unduhan (blocking, jalankan di thread IO). */

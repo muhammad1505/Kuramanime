@@ -483,7 +483,7 @@ def load_settings():
         with open(CONFIG_FILE, "r", encoding="utf-8") as file:
             data = json.load(file)
     except (OSError, json.JSONDecodeError) as err:
-        print(f"[!] Gagal membaca pengaturan: {err}")
+        emit(f"[!] Gagal membaca pengaturan: {err}")
         return settings
 
     if not isinstance(data, dict):
@@ -3157,6 +3157,11 @@ def probe_site_base(base):
     return ""
 
 
+def reset_site_cache():
+    """Paksa pencarian domain aktif ulang setelah pengaturan situs berubah."""
+    _SITE_BASE_CACHE.update(url="", time=0.0)
+
+
 def resolve_site_base(force=False):
     """Temukan domain aktif; simpan supaya pemakaian berikutnya cepat."""
     now = time.time()
@@ -5628,6 +5633,12 @@ FULL_BACKUP_FILES = (
     ("failed.json", FAILED_FILE),
 )
 
+# Nilai rahasia di config yang tidak ikut backup kecuali diminta eksplisit.
+SECRET_SETTINGS_KEYS = (
+    "notify_telegram_token",
+    "notify_webhook",
+)
+
 
 def default_backup_path():
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -5653,8 +5664,13 @@ def _prune_backup_files(folder, prefix, suffix, keep=10):
         pass
 
 
-def create_full_backup(path=None, interactive=True):
-    """Bungkus config, langganan, riwayat, dan antrean jadi satu ZIP."""
+def create_full_backup(path=None, interactive=True, redact_secrets=False):
+    """Bungkus config, langganan, riwayat, dan antrean jadi satu ZIP.
+
+    ``redact_secrets`` membuang token Telegram/webhook dari config.json.
+    Aplikasi Android memakainya sebagai bawaan agar backup yang dibagikan
+    tidak membocorkan kredensial.
+    """
     if path is None:
         path = default_backup_path()
     path = os.path.abspath(os.path.expanduser(str(path)))
@@ -5672,6 +5688,7 @@ def create_full_backup(path=None, interactive=True):
         "format_version": 1,
         "created_at": now_text(),
         "files": [],
+        "redacted": False,
     }
 
     try:
@@ -5683,7 +5700,30 @@ def create_full_backup(path=None, interactive=True):
             for name, source in FULL_BACKUP_FILES:
                 if not os.path.isfile(source):
                     continue
-                archive.write(source, arcname=name)
+                written = False
+                if redact_secrets and name == "config.json":
+                    try:
+                        with open(source, "r", encoding="utf-8") as file:
+                            config = json.load(file)
+                    except (OSError, json.JSONDecodeError):
+                        config = None
+                    if isinstance(config, dict):
+                        for key in SECRET_SETTINGS_KEYS:
+                            config.pop(key, None)
+                        archive.writestr(
+                            name,
+                            json.dumps(config, indent=2, ensure_ascii=False),
+                        )
+                        manifest["redacted"] = True
+                        written = True
+                    else:
+                        emit(
+                            "[!] config.json tidak bisa dibaca sebagai objek "
+                            "JSON; file dilewati agar token tidak bocor."
+                        )
+                        continue
+                if not written:
+                    archive.write(source, arcname=name)
                 manifest["files"].append(name)
             archive.writestr(
                 "manifest.json",
@@ -5704,7 +5744,11 @@ def create_full_backup(path=None, interactive=True):
     emit(f"\n[✓] Backup lengkap dibuat: {path}")
     emit(f"[i] Isi: {', '.join(manifest['files']) or '-'}")
     emit(f"[i] Ukuran: {format_size(os.path.getsize(path))}")
-    if "config.json" in manifest["files"] and (
+    if redact_secrets:
+        emit(
+            "[i] Token Telegram/webhook tidak disertakan di backup ini."
+        )
+    elif "config.json" in manifest["files"] and (
         SETTINGS.get("notify_telegram_token")
         or SETTINGS.get("notify_webhook")
     ):
@@ -5723,8 +5767,12 @@ def _read_backup_member(archive, name):
         return None
 
 
-def restore_full_backup(path, interactive=True):
-    """Pulihkan file dari backup ZIP; data lama diamankan dulu."""
+def restore_full_backup(path, interactive=True, preserve_secrets=False):
+    """Pulihkan file dari backup ZIP; data lama diamankan dulu.
+
+    ``preserve_secrets`` mempertahankan token Telegram/webhook yang sedang
+    aktif bila backup tidak memuatnya (mis. backup Android tanpa token).
+    """
     path = os.path.abspath(os.path.expanduser(str(path)))
     if not os.path.isfile(path):
         emit(f"\n[!] File backup tidak ditemukan: {path}")
@@ -5763,6 +5811,12 @@ def restore_full_backup(path, interactive=True):
     if not contents:
         emit("\n[!] Backup tidak berisi file data yang dikenal.")
         return False
+
+    if preserve_secrets and isinstance(contents.get("config.json"), dict):
+        restored_config = contents["config.json"]
+        for key in SECRET_SETTINGS_KEYS:
+            if key not in restored_config:
+                restored_config[key] = SETTINGS.get(key, "")
 
     if interactive and not ANDROID:
         emit(f"\n[i] Backup: {path}")

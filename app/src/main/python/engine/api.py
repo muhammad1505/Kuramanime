@@ -18,6 +18,7 @@ Tidak ada fungsi di sini yang menulis ke stdout atau menunggu input().
 
 import contextlib
 import json
+import os
 import threading
 import traceback
 
@@ -101,6 +102,90 @@ def _subscription_item(key, sub):
     }
 
 
+def _settings_payload(settings):
+    """Nilai pengaturan yang aman dikirim ke UI (tanpa token plaintext)."""
+    mode = str(settings.get("default_sub_mode") or "auto").lower()
+    if mode not in ("auto", "notify", "off"):
+        mode = "auto"
+    return {
+        "version": core.VERSION,
+        "qualities": list(core.SUBSCRIPTION_QUALITIES),
+        "sources": list(core.SUBSCRIPTION_SOURCES),
+        "modes": [
+            {"label": "Auto unduh", "value": "auto"},
+            {"label": "Notifikasi saja", "value": "notify"},
+            {"label": "Nonaktif", "value": "off"},
+        ],
+        "quality": _canonical(
+            settings.get("quality"),
+            core.SUBSCRIPTION_QUALITIES,
+            core.DEFAULT_SUB_QUALITY,
+        ),
+        "source": _canonical(
+            settings.get("source"),
+            core.SUBSCRIPTION_SOURCES,
+            core.DEFAULT_SUB_SOURCE,
+        ),
+        "parallel": bool(settings.get("parallel")),
+        "threads": max(1, min(16, _as_int(settings.get("threads"), 8))),
+        "history_days": max(0, _as_int(settings.get("history_days"), 0)),
+        "site_url": str(settings.get("site_url") or ""),
+        "min_free_mb": max(0, _as_int(settings.get("min_free_mb"), 0)),
+        "speed_limit_kb": max(
+            0, _as_int(settings.get("speed_limit_kb"), 0)
+        ),
+        "part_max_age_days": max(
+            0, _as_int(settings.get("part_max_age_days"), 0)
+        ),
+        "verify_media": bool(settings.get("verify_media")),
+        "file_template": str(settings.get("file_template") or ""),
+        "folder_template": str(
+            settings.get("folder_template") or "{anime}"
+        ),
+        "notify_enabled": bool(settings.get("notify_enabled")),
+        "notify_downloads": bool(settings.get("notify_downloads")),
+        "telegram_token_set": bool(
+            settings.get("notify_telegram_token")
+        ),
+        "telegram_chat": str(settings.get("notify_telegram_chat") or ""),
+        "webhook_set": bool(settings.get("notify_webhook")),
+        "default_sub_mode": mode,
+        "default_sub_max_episodes": max(
+            0, _as_int(settings.get("default_sub_max_episodes"), 0)
+        ),
+        "retry_max_attempts": max(
+            0, _as_int(settings.get("retry_max_attempts"), 0)
+        ),
+        "retry_backoff_minutes": max(
+            0, _as_int(settings.get("retry_backoff_minutes"), 0)
+        ),
+    }
+
+
+def _apply_runtime_settings(settings):
+    """Samakan state global engine setelah pengaturan disimpan/dipulihkan."""
+    core.SETTINGS.update(settings)
+    core.DEFAULT_SUB_QUALITY = settings.get(
+        "quality", core.DEFAULT_SUB_QUALITY
+    )
+    core.DEFAULT_SUB_SOURCE = settings.get(
+        "source", core.DEFAULT_SUB_SOURCE
+    )
+    core.DOWNLOAD_THREADS = max(
+        1, min(16, _as_int(settings.get("threads"), 8))
+    )
+    core.reset_site_cache()
+
+
+def _inside(path, root):
+    try:
+        return os.path.commonpath(
+            [os.path.abspath(path), os.path.abspath(root)]
+        ) == os.path.abspath(root)
+    except ValueError:
+        return False
+
+
 def _guard(work):
     try:
         return _to_json({"ok": True, "data": work()})
@@ -129,6 +214,25 @@ def configure(config_dir, download_dir, callback=None):
     )
     _CONFIG["config_dir"] = info["config_dir"]
     _CONFIG["download_dir"] = info["download_dir"]
+
+    # configure_runtime memindahkan CONFIG_DIR; SETTINGS masih berasal dari
+    # path lama saat import. Muat ulang agar pengaturan tersimpan langsung
+    # dipakai oleh unduhan/pemeriksaan pertama tanpa harus membuka layar Atur.
+    settings = core.load_settings()
+    settings["download_dir"] = info["download_dir"]
+    _apply_runtime_settings(settings)
+
+    # Perawatan yang sama dengan awal CLI: buang riwayat lama dan sisa .part
+    # sesuai pengaturan. Berjalan sekali saat mesin pertama dipakai.
+    try:
+        core.purge_old_history(quiet=True)
+        if settings.get("part_max_age_days"):
+            core.cleanup_partial_files(
+                settings["part_max_age_days"], interactive=False
+            )
+    except Exception as error:
+        _log(f"[!] Perawatan data awal gagal: {error}")
+
     return _to_json({"ok": True, "data": info})
 
 
@@ -262,6 +366,198 @@ def options():
         }
 
     return _guard(work)
+
+
+def settings():
+    """Pengaturan untuk layar Atur; token hanya dilaporkan sudah diisi."""
+    return _guard(lambda: _settings_payload(core.load_settings()))
+
+
+def settings_save(request_json):
+    """Simpan pengaturan dari UI tanpa input(); token kosong = tidak diubah."""
+    def work():
+        request = json.loads(request_json or "{}")
+        if not isinstance(request, dict):
+            raise ValueError("Data pengaturan tidak valid.")
+        current = core.load_settings()
+
+        if "quality" in request:
+            current["quality"] = _canonical(
+                request.get("quality"),
+                core.SUBSCRIPTION_QUALITIES,
+                current["quality"],
+            )
+        if "source" in request:
+            current["source"] = _canonical(
+                request.get("source"),
+                core.SUBSCRIPTION_SOURCES,
+                current["source"],
+            )
+        if "parallel" in request and isinstance(
+            request.get("parallel"), bool
+        ):
+            current["parallel"] = request["parallel"]
+        if "threads" in request:
+            current["threads"] = max(
+                1, min(16, _as_int(request.get("threads"), current["threads"]))
+            )
+
+        for key in (
+            "history_days",
+            "min_free_mb",
+            "speed_limit_kb",
+            "part_max_age_days",
+            "default_sub_max_episodes",
+            "retry_max_attempts",
+            "retry_backoff_minutes",
+        ):
+            if key in request:
+                current[key] = max(0, _as_int(request.get(key), current[key]))
+
+        for key in ("notify_enabled", "notify_downloads", "verify_media"):
+            if key in request and isinstance(request.get(key), bool):
+                current[key] = request[key]
+
+        if "site_url" in request:
+            site = str(request.get("site_url") or "").strip().rstrip("/")
+            if site and not site.startswith(("http://", "https://")):
+                raise ValueError(
+                    "URL situs harus diawali http:// atau https://."
+                )
+            current["site_url"] = site
+
+        if "file_template" in request:
+            current["file_template"] = str(
+                request.get("file_template") or ""
+            ).strip()
+        if "folder_template" in request:
+            folder = str(request.get("folder_template") or "").strip()
+            current["folder_template"] = folder or "{anime}"
+
+        if "default_sub_mode" in request:
+            mode = str(request.get("default_sub_mode") or "auto").lower()
+            current["default_sub_mode"] = (
+                mode if mode in ("auto", "notify", "off") else "auto"
+            )
+        if "telegram_chat" in request:
+            current["notify_telegram_chat"] = str(
+                request.get("telegram_chat") or ""
+            ).strip()
+
+        if request.get("clear_telegram_token"):
+            current["notify_telegram_token"] = ""
+        else:
+            token = str(request.get("telegram_token") or "").strip()
+            if token:
+                current["notify_telegram_token"] = token
+        if request.get("clear_webhook"):
+            current["notify_webhook"] = ""
+        else:
+            webhook = str(request.get("webhook") or "").strip()
+            if webhook:
+                if not webhook.startswith(("http://", "https://")):
+                    raise ValueError(
+                        "URL webhook harus diawali http:// atau https://."
+                    )
+                current["notify_webhook"] = webhook
+
+        if not core.save_settings(current):
+            raise RuntimeError("Gagal menyimpan pengaturan.")
+        _apply_runtime_settings(current)
+        core.log_event("SETTINGS", "Pengaturan diubah dari aplikasi.")
+        return _settings_payload(current)
+
+    return _guard(work)
+
+
+def backup_create(request_json="{}"):
+    """Buat ZIP backup lengkap di folder privat; Kotlin mengekspornya."""
+    if not _JOB_LOCK.acquire(blocking=False):
+        return _to_json(
+            {"ok": False, "error": "Pekerjaan lain masih berjalan."}
+        )
+    try:
+        def work():
+            request = json.loads(request_json or "{}")
+            include_secrets = (
+                isinstance(request, dict)
+                and request.get("include_secrets") is True
+            )
+            path = core.default_backup_path()
+            base, ext = os.path.splitext(path)
+            index = 2
+            while os.path.exists(path):
+                path = f"{base}-{index}{ext}"
+                index += 1
+
+            ok = core.create_full_backup(
+                path,
+                interactive=False,
+                redact_secrets=not include_secrets,
+            )
+            if not ok:
+                raise RuntimeError(
+                    "Backup gagal dibuat. Periksa log aplikasi."
+                )
+            return {
+                "path": path,
+                "name": os.path.basename(path),
+                "size": os.path.getsize(path),
+                "includes_secrets": include_secrets,
+            }
+
+        return _guard(work)
+    finally:
+        _JOB_LOCK.release()
+
+
+def backup_restore(request_json):
+    """Pulihkan ZIP hasil aplikasi; file disalin ke folder privat dulu."""
+    if not _JOB_LOCK.acquire(blocking=False):
+        return _to_json(
+            {"ok": False, "error": "Pekerjaan lain masih berjalan."}
+        )
+    try:
+        def work():
+            request = json.loads(request_json or "{}")
+            if not isinstance(request, dict):
+                raise ValueError("Data restore tidak valid.")
+            raw = str(request.get("path") or "").strip()
+            if not raw:
+                raise ValueError("File backup belum dipilih.")
+            path = os.path.abspath(os.path.expanduser(raw))
+            if not os.path.isfile(path):
+                raise ValueError("File backup tidak ditemukan.")
+            if not _inside(path, core.BACKUP_DIR):
+                raise ValueError(
+                    "File restore harus berada di folder data aplikasi."
+                )
+
+            ok = core.restore_full_backup(
+                path,
+                interactive=False,
+                preserve_secrets=True,
+            )
+            if not ok:
+                raise RuntimeError(
+                    "Backup tidak bisa dipulihkan. Periksa log aplikasi."
+                )
+            settings = core.load_settings()
+            _apply_runtime_settings(settings)
+            result = {
+                "restored": True,
+                "settings": _settings_payload(settings),
+            }
+            if os.path.basename(path).startswith("restore-upload-"):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            return result
+
+        return _guard(work)
+    finally:
+        _JOB_LOCK.release()
 
 
 def subscriptions():
@@ -506,7 +802,9 @@ def failed_queue():
 def retry_failed():
     """Coba ulang semua item antrean (manual selalu mencoba semuanya)."""
     if not _JOB_LOCK.acquire(blocking=False):
-        return _to_json({"ok": False, "error": "Pekerjaan lain masih berjalan."})
+        return _to_json(
+            {"ok": False, "error": "Pekerjaan lain masih berjalan."}
+        )
     try:
         def work():
             core.clear_stop()
