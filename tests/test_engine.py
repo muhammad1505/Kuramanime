@@ -494,6 +494,51 @@ class ApiTest(unittest.TestCase):
         self.mod.SETTINGS.update(self.saved_settings)
         self.api._CALLBACK = None
 
+    def test_site_candidates_include_dynamic_seeds(self):
+        """Resolver mencoba redirector resmi sebelum domain versi lama."""
+        self.mod.SETTINGS["site_url"] = ""
+        candidates = self.mod.site_candidates()
+        self.assertIn("https://s0.kuramalink.app", candidates)
+        self.assertIn("https://b1.kuramalink.my.id", candidates)
+        self.assertIn("https://kuramanime.ing", candidates)
+        self.assertLess(
+            candidates.index("https://s0.kuramalink.app"),
+            candidates.index("https://kuramanime.com"),
+        )
+
+    def test_probe_site_rejects_non_kuramanime_and_challenge(self):
+        """Domain lain atau halaman tantangan tidak dianggap situs aktif."""
+        old_get = self.mod.requests.get
+
+        class Response:
+            def __init__(self, text, url):
+                self.text = text
+                self.url = url
+
+            def raise_for_status(self):
+                return None
+
+        try:
+            self.mod.requests.get = lambda *a, **k: Response(
+                "<title>Situs lain</title>", "https://contoh.test/"
+            )
+            self.assertEqual(self.mod.probe_site_base("https://contoh.test"), "")
+            self.mod.requests.get = lambda *a, **k: Response(
+                "Just a moment...", "https://v20.kuramanime.ing/"
+            )
+            self.assertEqual(
+                self.mod.probe_site_base("https://kuramanime.ing"), ""
+            )
+            self.mod.requests.get = lambda *a, **k: Response(
+                "<title>Kuramanime</title>", "https://v20.kuramanime.ing/"
+            )
+            self.assertEqual(
+                self.mod.probe_site_base("https://kuramanime.ing"),
+                "https://v20.kuramanime.ing",
+            )
+        finally:
+            self.mod.requests.get = old_get
+
     def test_configure_and_version(self):
         payload = json.loads(self.api.configure(self.dir, self.out))
         self.assertTrue(payload["ok"])

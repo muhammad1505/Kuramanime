@@ -321,11 +321,35 @@ def configure_runtime(
 APP_NAME = "KURAMA ANIME DOWNLOADER"
 VERSION = "3.0"
 
-# Alamat situs untuk fitur pencarian. Domain utama melakukan redirect ke
-# domain aktif, jadi aman dipakai sebagai default.
+# Alamat situs untuk fitur pencarian. Domain .ing meneruskan ke domain
+# aktif (mis. v20.kuramanime.ing), jadi aman dipakai sebagai default.
 DEFAULT_SITE_URL = os.environ.get(
-    "KURAMA_DL_SITE", "https://kuramanime.com"
+    "KURAMA_DL_SITE", "https://kuramanime.ing"
 ).rstrip("/")
+
+# Redirector resmi yang selalu diperbarui situs. Dicoba berurutan supaya
+# domain yang paling stabil dipakai lebih dulu.
+SITE_SEEDS = (
+    "https://s0.kuramalink.app",
+    "https://s2.kuramalink.app",
+    "https://b1.kuramalink.my.id",
+    "https://b2.kuramalink.my.id",
+    "https://kuramanime.ing",
+    "https://kuramanime.my",
+    "https://kuramanime.site",
+    "https://kuramanime.com",
+)
+
+# Halaman tautan resmi; dipakai hanya kalau semua seed di atas gagal,
+# untuk menemukan redirector baru tanpa memperbarui aplikasi.
+SITE_HUBS = (
+    "https://shortku.in/kuramanime/",
+    "https://shortku.in/kuramanime/backup/",
+)
+
+# Cadangan terakhir: domain versi biasanya naik (v20, v21, ...).
+SITE_VERSION_SUFFIXES = ("kuramanime.ing", "kuramanime.blog")
+SITE_VERSION_RANGE = range(1, 41)
 
 # Cache domain aktif. Domain Kuramanime bisa berganti (mis. v20 -> v21),
 # jadi alamat situs ditemukan ulang lewat redirect lalu disimpan di config.
@@ -3110,7 +3134,7 @@ def fetch_anime_info(anime_url):
 
 
 def site_candidates():
-    """Kandidat alamat situs: config, env, domain default, lalu data lama."""
+    """Kandidat alamat situs: config, env, redirector resmi, lalu data lama."""
     urls = []
 
     def add(url):
@@ -3120,6 +3144,8 @@ def site_candidates():
 
     add(SETTINGS.get("site_url", ""))
     add(os.environ.get("KURAMA_DL_SITE", ""))
+    for seed in SITE_SEEDS:
+        add(seed)
     add(DEFAULT_SITE_URL)
 
     for sub in load_subscriptions().values():
@@ -3136,16 +3162,22 @@ def site_candidates():
 
 
 def probe_site_base(base):
-    """Ikuti redirect satu kandidat dan kembalikan origin yang benar-benar aktif."""
+    """Ikuti redirect satu kandidat dan verifikasi halaman Kuramanime."""
     try:
         resp = requests.get(
             base,
             headers=dict(BASE_HEADERS),
-            timeout=(8, 15),
+            timeout=(4, 8),
             allow_redirects=True,
         )
         resp.raise_for_status()
     except requests.exceptions.RequestException:
+        return ""
+
+    low = (resp.text or "").lower()
+    if "just a moment" in low or "cf-chl" in low:
+        return ""
+    if "kuramanime" not in low:
         return ""
 
     parsed = urlparse(resp.url)
@@ -3154,6 +3186,63 @@ def probe_site_base(base):
         and "kuramanime" in parsed.netloc.lower()
     ):
         return f"{parsed.scheme}://{parsed.netloc}"
+    return ""
+
+
+def discover_site_from_hubs():
+    """Cari redirector baru dari halaman tautan resmi (tanpa hardcode)."""
+    soup = None
+    for hub in SITE_HUBS:
+        try:
+            resp = requests.get(
+                hub,
+                headers=dict(BASE_HEADERS),
+                timeout=(4, 8),
+            )
+            resp.raise_for_status()
+        except requests.exceptions.RequestException:
+            continue
+
+        soup = BeautifulSoup(resp.text, "html.parser")
+        seen = set()
+        for link in soup.find_all("a", href=True):
+            url = urljoin(hub, link["href"])
+            parsed = urlparse(url)
+            host = parsed.netloc.lower()
+            if parsed.scheme != "https" or host in seen:
+                continue
+            if "kuramanime" not in host and "kuramalink" not in host:
+                continue
+            seen.add(host)
+            found = probe_site_base(f"https://{host}")
+            if found:
+                emit(f"[i] Domain ditemukan lewat hub resmi: {found}")
+                return found
+
+    return ""
+
+
+def scan_versioned_sites():
+    """Cadangan terakhir: probe v1..v40 secara paralel, ambil yang aktif."""
+    targets = []
+    for suffix in SITE_VERSION_SUFFIXES:
+        for number in SITE_VERSION_RANGE:
+            targets.append(f"https://v{number}.{suffix}")
+
+    pool = ThreadPoolExecutor(max_workers=8)
+    try:
+        futures = [pool.submit(probe_site_base, base) for base in targets]
+        for future in as_completed(futures):
+            found = future.result()
+            if found:
+                emit(f"[i] Domain aktif ditemukan lewat pemindaian versi: {found}")
+                return found
+    except Exception as error:
+        emit(f"[!] Pemindaian domain versi gagal: {error}")
+    finally:
+        # Jangan tunggu probe lain selesai setelah domain ditemukan.
+        pool.shutdown(wait=False, cancel_futures=True)
+
     return ""
 
 
@@ -3184,6 +3273,15 @@ def resolve_site_base(force=False):
             save_settings(SETTINGS)
         return found
 
+    found = discover_site_from_hubs() or scan_versioned_sites()
+    if found:
+        _SITE_BASE_CACHE.update(url=found, time=now)
+        if SETTINGS.get("site_url") != found:
+            SETTINGS["site_url"] = found
+            save_settings(SETTINGS)
+        return found
+
+    emit("[!] Tidak ada domain Kuramanime yang bisa dihubungi.")
     return cached or DEFAULT_SITE_URL
 
 
