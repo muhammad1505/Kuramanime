@@ -126,8 +126,9 @@ ikut hilang) sebelum versi baru bisa dipasang.
 CI juga bisa menandatangani APK release otomatis bila repository secrets
 berikut diisi: `KEYSTORE_BASE64` (isi file `.jks` yang di-encode base64),
 `KEYSTORE_PASSWORD`, `KEY_ALIAS`, dan `KEY_PASSWORD`. Tanpa secret tersebut,
-CI hanya menghasilkan `app-release-unsigned.apk`. Secret tidak ditulis ke log
-dan keystore tidak pernah masuk repo.
+build cabang hanya menghasilkan `app-release-unsigned.apk`; job publikasi
+pada tag `v*` sengaja berhenti agar tidak menerbitkan APK unsigned. Secret
+tidak ditulis ke log dan keystore tidak pernah masuk repo.
 
 ## Cara pasang
 
@@ -209,8 +210,9 @@ Ukuran artefak 1.0.1 sebagai pembanding (masih memuat `x86_64`):
 - `app-release-unsigned.apk`: sekitar 45,6 MiB.
 - `app-release-signed.apk`: sekitar 45,6 MiB.
 
-Build 1.0.2 hanya memaketkan `arm64-v8a`; ukuran pastinya diukur ulang dari
-artefak CI dan dicatat bersama hash rilis.
+Build 1.0.2 hanya memaketkan `arm64-v8a`. Artefak signed dari CI berukuran
+31.093.368 byte (sekitar 29,7 MiB), turun sekitar 35% dari 1.0.1. SHA-256
+APK rilis dicantumkan di `SHA256SUMS` pada halaman GitHub Release.
 
 Jangan menganggap APK siap dibagikan sebelum dipasang dan diuji di perangkat.
 
